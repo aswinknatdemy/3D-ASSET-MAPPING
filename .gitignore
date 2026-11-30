@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+backend/.venv/
+backend/venv/
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Django / local DB
+backend/db.sqlite3
+*.sqlite3
+media/
+staticfiles/
+
+# Env & secrets
+.env
+.env.local
+.env.*.local
+frontend/.env
+backend/.env
+*.pem
+
+# Build / caches
+frontend/dist/
+frontend/build/
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+*.log
+.cache/
+.turbo/
+coverage/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+Desktop.ini
