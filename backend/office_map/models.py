@@ -90,6 +90,7 @@ class OfficeTable(models.Model):
         ('BENCH', 'Long Bench Desk'),
         ('ROUND', 'Round Table'),
         ('L_SHAPED', 'L-Shaped Desk'),
+        ('SEAT_ONLY', 'Standalone Seat (no desk)'),
     ]
 
     room = models.ForeignKey(OfficeRoom, on_delete=models.CASCADE, related_name='tables')
@@ -291,6 +292,8 @@ class OfficeProp(models.Model):
         ('STAIR_DOWN', 'Staircase (Down)'),
         ('VENDING_MACHINE', 'Vending Machine'),
         ('COFFEE_MACHINE', 'Coffee Machine'),
+        ('REFRIGERATOR', 'Refrigerator'),
+        ('WATER_FILTER', 'Water Filter / Dispenser'),
         ('DOOR_SINGLE_GLASS', 'Single Glass Door'),
         ('DOOR_DOUBLE_GLASS', 'Double Glass Door'),
         ('DOOR_SINGLE_WOOD', 'Single Wood Door'),

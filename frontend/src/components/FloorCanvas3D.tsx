@@ -268,10 +268,27 @@ function paintHighlightGlow(root: THREE.Object3D, color: number, intensity = 0.5
       ) {
         mat.emissive = new THREE.Color(color);
         mat.emissiveIntensity = intensity;
+        mat.userData.blinkBaseIntensity = intensity;
         mat.needsUpdate = true;
       }
     });
   });
+}
+
+/** Collect standard/physical materials currently under `root` (call before nesting people). */
+function collectGlowMaterials(root: THREE.Object3D): Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial> {
+  const out: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial> = [];
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((mat) => {
+      if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
+        out.push(mat);
+      }
+    });
+  });
+  return out;
 }
 
 /** Compact ground ring for empty seats / assets (no head beacon). */
@@ -396,10 +413,10 @@ function addPersonFocusArrow(person: THREE.Object3D, fullName: string, headY = 1
   });
 
   const cursor = new THREE.Mesh(geo, glassMat);
-  // Tip points down toward the head; slight yaw so facets catch light
-  cursor.rotation.set(Math.PI, 0.35, 0.12);
+  // Tip straight down toward the head (no tilt / yaw)
+  cursor.rotation.set(Math.PI, 0, 0);
   cursor.scale.setScalar(0.28);
-  cursor.position.set(0.02, 0.28, 0);
+  cursor.position.set(0, 0.28, 0);
   cursor.renderOrder = 2;
   arrow.add(cursor);
 
@@ -693,6 +710,186 @@ function buildSeatedPerson(
     addPersonFocusArrow(person, fullName, 1.55);
   }
 
+  return person;
+}
+
+/** Standing figure with hinged limbs for Person View walk animation. Faces +Z. */
+function buildWalkingPerson(gender: 'MALE' | 'FEMALE', fullName: string): THREE.Group {
+  const person = new THREE.Group();
+  const h = hashName(fullName || 'Walker');
+  const shirtPalette =
+    gender === 'FEMALE'
+      ? [0x0f766e, 0x4338ca, 0xbe185d, 0x1d4ed8, 0x6d28d9, 0x334155]
+      : [0x1e3a8a, 0x334155, 0x0f766e, 0x374151, 0x1e40af, 0x475569];
+  const skinPalette = [0xf1c27d, 0xe0ac69, 0xc68642, 0xd8a47f];
+  const hairPalette = [0x1c1917, 0x292524, 0x3b2314, 0x171717];
+  const shirtMat = new THREE.MeshStandardMaterial({
+    color: shirtPalette[h % shirtPalette.length],
+    roughness: 0.7,
+  });
+  const pantsMat = new THREE.MeshStandardMaterial({
+    color: h % 2 === 0 ? 0x1e293b : 0x0f172a,
+    roughness: 0.78,
+  });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.45, metalness: 0.15 });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: skinPalette[h % skinPalette.length],
+    roughness: 0.55,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: hairPalette[h % hairPalette.length],
+    roughness: 0.75,
+  });
+
+  // Body root — slight vertical bob applied in the walk loop
+  const body = new THREE.Group();
+  body.name = 'walkBody';
+  person.add(body);
+
+  // --- Legs (pivots at hip; shoe sole rests on y=0 when standing) ---
+  const hipY = 0.94;
+  const makeLeg = (side: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.085, hipY, 0);
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.34, 6, 12), pantsMat);
+    thigh.position.set(0, -0.22, 0);
+    thigh.castShadow = true;
+    pivot.add(thigh);
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), pantsMat);
+    knee.position.set(0, -0.42, 0.01);
+    pivot.add(knee);
+    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.32, 6, 12), pantsMat);
+    shin.position.set(0, -0.6, 0);
+    shin.castShadow = true;
+    pivot.add(shin);
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.05, 0.2), shoeMat);
+    shoe.position.set(0, -0.915, 0.035);
+    shoe.castShadow = true;
+    pivot.add(shoe);
+    const toe = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.035, 0.06), shoeMat);
+    toe.position.set(0, -0.92, 0.12);
+    pivot.add(toe);
+    body.add(pivot);
+    return pivot;
+  };
+  const leftLeg = makeLeg(-1);
+  const rightLeg = makeLeg(1);
+
+  // Hip / pelvis
+  const hip = new THREE.Mesh(
+    new THREE.BoxGeometry(gender === 'FEMALE' ? 0.27 : 0.3, 0.14, 0.2),
+    pantsMat,
+  );
+  hip.position.set(0, hipY - 0.02, 0);
+  hip.castShadow = true;
+  body.add(hip);
+
+  // Torso
+  const shoulderW = gender === 'FEMALE' ? 0.36 : 0.42;
+  const torso = new THREE.Mesh(
+    new THREE.CylinderGeometry(
+      gender === 'FEMALE' ? 0.125 : 0.15,
+      gender === 'FEMALE' ? 0.11 : 0.135,
+      0.46,
+      16,
+    ),
+    shirtMat,
+  );
+  torso.scale.z = 0.7;
+  torso.position.set(0, 1.22, 0);
+  torso.castShadow = true;
+  body.add(torso);
+
+  const shoulders = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, shoulderW - 0.12, 6, 12), shirtMat);
+  shoulders.rotation.z = Math.PI / 2;
+  shoulders.position.set(0, 1.42, 0);
+  shoulders.castShadow = true;
+  body.add(shoulders);
+
+  // Arms hang naturally at sides
+  const makeArm = (side: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * (shoulderW / 2 - 0.015), 1.4, 0);
+    pivot.rotation.z = side * 0.08;
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.26, 6, 12), shirtMat);
+    upper.position.set(0, -0.17, 0);
+    upper.castShadow = true;
+    pivot.add(upper);
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), skinMat);
+    elbow.position.set(0, -0.33, 0);
+    pivot.add(elbow);
+    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.24, 6, 12), skinMat);
+    fore.position.set(0, -0.48, 0.01);
+    fore.castShadow = true;
+    pivot.add(fore);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), skinMat);
+    hand.scale.set(0.9, 1.05, 1.15);
+    hand.position.set(0, -0.64, 0.02);
+    pivot.add(hand);
+    body.add(pivot);
+    return pivot;
+  };
+  const leftArm = makeArm(-1);
+  const rightArm = makeArm(1);
+
+  // Neck & head (skin visible — hair only on crown)
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.046, 0.1, 12), skinMat);
+  neck.position.set(0, 1.5, 0);
+  body.add(neck);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.118, 20, 18), skinMat);
+  head.scale.set(0.9, 1.05, 0.95);
+  head.position.set(0, 1.64, 0.015);
+  head.castShadow = true;
+  body.add(head);
+
+  const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const eyeIris = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+  [-0.038, 0.038].forEach((ex) => {
+    const white = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), eyeWhite);
+    white.position.set(ex, 1.65, 0.095);
+    white.scale.set(1, 0.85, 0.55);
+    body.add(white);
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), eyeIris);
+    iris.position.set(ex, 1.65, 0.108);
+    body.add(iris);
+  });
+
+  if (gender === 'FEMALE') {
+    const crown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.125, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      hairMat,
+    );
+    crown.position.set(0, 1.66, -0.01);
+    crown.rotation.x = -0.2;
+    crown.castShadow = true;
+    body.add(crown);
+    const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 12), hairMat);
+    backHair.scale.set(0.92, 1.4, 0.5);
+    backHair.position.set(0, 1.5, -0.1);
+    body.add(backHair);
+  } else {
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.122, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      hairMat,
+    );
+    cap.position.set(0, 1.665, -0.01);
+    cap.rotation.x = -0.18;
+    cap.castShadow = true;
+    body.add(cap);
+    const top = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), hairMat);
+    top.scale.set(0.9, 0.35, 0.95);
+    top.position.set(0, 1.74, 0);
+    body.add(top);
+  }
+
+  // No floating name / purple tags in Person View
+  person.userData.walkBody = body;
+  person.userData.leftLeg = leftLeg;
+  person.userData.rightLeg = rightLeg;
+  person.userData.leftArm = leftArm;
+  person.userData.rightArm = rightArm;
+  person.userData.isWalkAvatar = true;
   return person;
 }
 
@@ -1196,40 +1393,91 @@ function buildPrinter(): THREE.Group {
   return g;
 }
 
+const STAIR_STEP_COUNT = 12;
+
 function buildStaircase(w: number, d: number, h = 2.6): THREE.Group {
   const g = new THREE.Group();
-  const stepCount = 10;
-  const stepMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 });
-  const railMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.5 });
+  const stepCount = STAIR_STEP_COUNT;
+  const treadMat = new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.55, metalness: 0.05 });
+  const riserMat = new THREE.MeshStandardMaterial({ color: 0xd0d7e0, roughness: 0.65 });
+  const stringerMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.7 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.55 });
   const stepW = w / stepCount;
   const stepH = h / stepCount;
+  const treadT = 0.045;
+  const nosing = 0.02;
+
+  // Sloped side stringers (thin boards following the stair angle — not a solid block)
+  const slope = Math.atan2(h, w);
+  const stringerLen = Math.hypot(w, h);
+  [-d / 2 + 0.05, d / 2 - 0.05].forEach((sz) => {
+    const stringer = new THREE.Mesh(new THREE.BoxGeometry(stringerLen, 0.18, 0.06), stringerMat);
+    stringer.position.set(0, h / 2 - 0.05, sz);
+    stringer.rotation.z = slope;
+    stringer.castShadow = true;
+    stringer.receiveShadow = true;
+    g.add(stringer);
+  });
 
   for (let i = 0; i < stepCount; i++) {
-    const curH = stepH * (i + 1);
-    const step = new THREE.Mesh(new THREE.BoxGeometry(stepW, curH, d), stepMat);
-    step.position.set(-w / 2 + stepW * (i + 0.5), curH / 2, 0);
-    step.castShadow = true;
-    step.receiveShadow = true;
-    g.add(step);
+    const treadY = stepH * (i + 1);
+    const cx = -w / 2 + stepW * (i + 0.5);
+
+    // Riser
+    const riser = new THREE.Mesh(new THREE.BoxGeometry(0.04, stepH, d - 0.1), riserMat);
+    riser.position.set(-w / 2 + stepW * i + 0.02, treadY - stepH / 2, 0);
+    riser.castShadow = true;
+    riser.receiveShadow = true;
+    g.add(riser);
+
+    // Tread with slight nosing overhang
+    const tread = new THREE.Mesh(
+      new THREE.BoxGeometry(stepW + nosing, treadT, d - 0.08),
+      treadMat,
+    );
+    tread.position.set(cx + nosing / 2, treadY - treadT / 2, 0);
+    tread.castShadow = true;
+    tread.receiveShadow = true;
+    g.add(tread);
   }
 
-  // Side handrails
+  // Top landing plate
+  const landing = new THREE.Mesh(new THREE.BoxGeometry(Math.min(0.35, stepW * 1.2), treadT, d - 0.08), treadMat);
+  landing.position.set(w / 2 - 0.1, h - treadT / 2, 0);
+  landing.receiveShadow = true;
+  g.add(landing);
+
+  // Handrails along both sides following the slope
   const railLen = Math.hypot(w, h);
-  const slope = Math.atan2(h, w);
-  [-d / 2 + 0.04, d / 2 - 0.04].forEach((rz) => {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(railLen, 0.05, 0.05), railMat);
-    rail.position.set(0, h / 2 + 0.85, rz);
+  [-d / 2 + 0.05, d / 2 - 0.05].forEach((rz) => {
+    const railY0 = 0.92;
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(railLen, 0.045, 0.045), railMat);
+    rail.position.set(0, railY0 + h / 2, rz);
     rail.rotation.z = slope;
+    rail.castShadow = true;
     g.add(rail);
 
-    const post1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.9, 0.05), railMat);
-    post1.position.set(-w / 2 + 0.05, 0.45, rz);
-    g.add(post1);
+    // Balusters every other step
+    for (let i = 0; i < stepCount; i += 2) {
+      const along = stepW * (i + 0.5);
+      const px = -w / 2 + along;
+      const py = stepH * (i + 1);
+      const postH = 0.9;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.035, postH, 0.035), railMat);
+      post.position.set(px, py + postH / 2, rz);
+      g.add(post);
+    }
 
-    const post2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.9, 0.05), railMat);
-    post2.position.set(w / 2 - 0.05, h + 0.4, rz);
-    g.add(post2);
+    // Newel posts at bottom & top
+    const bottomPost = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.95, 0.06), railMat);
+    bottomPost.position.set(-w / 2 + 0.04, 0.475, rz);
+    g.add(bottomPost);
+    const topPost = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.95, 0.06), railMat);
+    topPost.position.set(w / 2 - 0.04, h + 0.475, rz);
+    g.add(topPost);
   });
+
+  g.userData.stairMeta = { kind: 'UP' as const, w, d, h, stepCount, stepW, stepH };
   return g;
 }
 
@@ -1308,37 +1556,41 @@ function createPlaneGeometryWithHoles(
 
 function buildDownStaircase(w: number, d: number, h = 2.6): THREE.Group {
   const g = new THREE.Group();
-  const stepCount = 10;
-  const stepMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 });
+  const stepCount = STAIR_STEP_COUNT;
+  const treadMat = new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.55 });
+  const riserMat = new THREE.MeshStandardMaterial({ color: 0xd0d7e0, roughness: 0.65 });
   const shaftMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, side: THREE.DoubleSide });
-  const railMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.5 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.55 });
   const stepW = w / stepCount;
   const stepH = h / stepCount;
+  const treadT = 0.045;
 
-  // Descending steps from y=0 (at x=-w/2) down to y=-h (at x=+w/2)
+  // Descending treads from y=0 (entry at x=-w/2) down to y=-h (at x=+w/2)
   for (let i = 0; i < stepCount; i++) {
-    const topY = -stepH * (i + 1);
-    const blockH = h + topY;
-    if (blockH > 0.02) {
-      const step = new THREE.Mesh(new THREE.BoxGeometry(stepW, blockH, d - 0.06), stepMat);
-      step.position.set(-w / 2 + stepW * (i + 0.5), -h + blockH / 2, 0);
-      step.castShadow = true;
-      step.receiveShadow = true;
-      g.add(step);
-    }
+    const treadY = -stepH * (i + 1);
+    const cx = -w / 2 + stepW * (i + 0.5);
+
+    const riser = new THREE.Mesh(new THREE.BoxGeometry(0.04, stepH, d - 0.12), riserMat);
+    riser.position.set(-w / 2 + stepW * i + 0.02, treadY + stepH / 2, 0);
+    riser.castShadow = true;
+    g.add(riser);
+
+    const tread = new THREE.Mesh(new THREE.BoxGeometry(stepW + 0.02, treadT, d - 0.1), treadMat);
+    tread.position.set(cx, treadY - treadT / 2, 0);
+    tread.castShadow = true;
+    tread.receiveShadow = true;
+    g.add(tread);
   }
 
-  // Stairwell shaft walls below floor (y=0 down to y=-h)
-  const sideWallGeo = new THREE.BoxGeometry(w, h, 0.04);
+  // Stairwell shaft walls below floor
   [-d / 2 + 0.02, d / 2 - 0.02].forEach((sz) => {
-    const wall = new THREE.Mesh(sideWallGeo, shaftMat);
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.04), shaftMat);
     wall.position.set(0, -h / 2, sz);
     wall.receiveShadow = true;
     g.add(wall);
   });
   const endWall = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, d), shaftMat);
   endWall.position.set(w / 2 - 0.02, -h / 2, 0);
-  endWall.receiveShadow = true;
   g.add(endWall);
 
   const shaftFloor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, d), shaftMat);
@@ -1346,31 +1598,26 @@ function buildDownStaircase(w: number, d: number, h = 2.6): THREE.Group {
   shaftFloor.receiveShadow = true;
   g.add(shaftFloor);
 
-  // Safety balustrade around the 3 open edges at floor level (y=0..0.9), leaving entry at -w/2 open
+  // Floor-level safety rails (entry open at -w/2)
   [-d / 2 + 0.04, d / 2 - 0.04].forEach((rz) => {
     const topRail = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, 0.05), railMat);
     topRail.position.set(0, 0.9, rz);
     g.add(topRail);
-
     const midRail = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, 0.03), railMat);
     midRail.position.set(0, 0.45, rz);
     g.add(midRail);
-
-    [-w / 2 + 0.04, 0, w / 2 - 0.04].forEach((px) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.9, 0.05), railMat);
+    for (let i = 0; i <= 4; i++) {
+      const px = -w / 2 + (w * i) / 4;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.9, 0.04), railMat);
       post.position.set(px, 0.45, rz);
       g.add(post);
-    });
+    }
   });
-
-  // End safety rail at +w/2
   const endTopRail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, d), railMat);
   endTopRail.position.set(w / 2 - 0.04, 0.9, 0);
   g.add(endTopRail);
-  const endMidRail = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, d), railMat);
-  endMidRail.position.set(w / 2 - 0.04, 0.45, 0);
-  g.add(endMidRail);
 
+  g.userData.stairMeta = { kind: 'DOWN' as const, w, d, h, stepCount, stepW, stepH };
   return g;
 }
 
@@ -1844,6 +2091,134 @@ function buildCoffeeMachine(): THREE.Group {
   const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.035, 0.09, 12), cupMat);
   cup.position.set(0, 0.085, 0.08);
   g.add(cup);
+  return g;
+}
+
+function buildRefrigerator(): THREE.Group {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.35 });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.45 });
+  const handleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3, metalness: 0.85 });
+  const sealMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.6 });
+
+  const W = 0.72;
+  const H = 1.72;
+  const D = 0.68;
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), bodyMat);
+  body.position.y = H / 2;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  body.userData.isBody = true;
+  g.add(body);
+
+  // Upper fridge door
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, H * 0.55, 0.04), doorMat);
+  upper.position.set(0, H * 0.68, D / 2 + 0.01);
+  upper.castShadow = true;
+  upper.userData.preserveColor = true;
+  g.add(upper);
+
+  // Lower freezer door
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, H * 0.32, 0.04), doorMat);
+  lower.position.set(0, H * 0.22, D / 2 + 0.01);
+  lower.castShadow = true;
+  lower.userData.preserveColor = true;
+  g.add(lower);
+
+  // Door seal line
+  const seal = new THREE.Mesh(new THREE.BoxGeometry(W - 0.08, 0.02, 0.02), sealMat);
+  seal.position.set(0, H * 0.4, D / 2 + 0.03);
+  seal.userData.preserveColor = true;
+  g.add(seal);
+
+  // Handles
+  const h1 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.22, 0.04), handleMat);
+  h1.position.set(W / 2 - 0.1, H * 0.62, D / 2 + 0.04);
+  h1.userData.preserveColor = true;
+  g.add(h1);
+  const h2 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.04), handleMat);
+  h2.position.set(W / 2 - 0.1, H * 0.24, D / 2 + 0.04);
+  h2.userData.preserveColor = true;
+  g.add(h2);
+
+  return g;
+}
+
+function buildWaterFilter(): THREE.Group {
+  const g = new THREE.Group();
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x0e7490, roughness: 0.45, metalness: 0.25 });
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x164e63, roughness: 0.4, metalness: 0.2 });
+  const tankMat = new THREE.MeshPhysicalMaterial({
+    color: 0x67e8f9,
+    roughness: 0.15,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.55,
+    transmission: 0.35,
+  });
+  const spoutMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.8 });
+  const waterMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.25,
+    roughness: 0.3,
+  });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.08, 20), baseMat);
+  base.position.y = 0.04;
+  base.castShadow = true;
+  base.userData.isBody = true;
+  g.add(base);
+
+  const column = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.72, 18), bodyMat);
+  column.position.y = 0.44;
+  column.castShadow = true;
+  column.userData.isBody = true;
+  g.add(column);
+
+  // Dispenser face / drip tray
+  const face = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.08), bodyMat);
+  face.position.set(0, 0.42, 0.14);
+  face.userData.isBody = true;
+  g.add(face);
+
+  const tray = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.14), spoutMat);
+  tray.position.set(0, 0.28, 0.2);
+  tray.userData.preserveColor = true;
+  g.add(tray);
+
+  // Hot / cold taps
+  const cold = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.06, 10), spoutMat);
+  cold.rotation.x = Math.PI / 2;
+  cold.position.set(-0.05, 0.48, 0.2);
+  cold.userData.preserveColor = true;
+  g.add(cold);
+  const hot = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.06, 10), spoutMat);
+  hot.rotation.x = Math.PI / 2;
+  hot.position.set(0.05, 0.48, 0.2);
+  hot.userData.preserveColor = true;
+  g.add(hot);
+
+  // Top water bottle / tank
+  const tank = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 16), tankMat);
+  tank.position.y = 1.02;
+  tank.scale.y = 1.15;
+  tank.castShadow = true;
+  tank.userData.preserveColor = true;
+  g.add(tank);
+
+  const water = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), waterMat);
+  water.position.y = 0.98;
+  water.scale.y = 1.05;
+  water.userData.preserveColor = true;
+  g.add(water);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.08, 12), spoutMat);
+  neck.position.y = 0.82;
+  neck.userData.preserveColor = true;
+  g.add(neck);
+
   return g;
 }
 
@@ -2568,6 +2943,12 @@ function buildStackedFloorGroup(
     } else if (prop.prop_type === 'COFFEE_MACHINE') {
       propObj = buildCoffeeMachine();
       propObj.position.set(pPos.x, prop.on_table ? 0.76 : 0, pPos.z);
+    } else if (prop.prop_type === 'REFRIGERATOR') {
+      propObj = buildRefrigerator();
+      propObj.position.set(pPos.x, 0, pPos.z);
+    } else if (prop.prop_type === 'WATER_FILTER') {
+      propObj = buildWaterFilter();
+      propObj.position.set(pPos.x, 0, pPos.z);
     } else if (prop.prop_type === 'WALL_TEXT') {
       const signH = Math.max(0.15, prop.metadata?.font_size ?? 0.45);
       const depth = Math.max(0.02, prop.metadata?.depth ?? 0.08);
@@ -2666,6 +3047,179 @@ function computeFloorYOffsets(
   return offsets;
 }
 
+/** Opaque wall boxes used to keep orbit / focus cameras from looking through walls. */
+interface OrbitWallCollider {
+  cx: number;
+  cz: number;
+  hw: number;
+  hd: number;
+  cos: number;
+  sin: number;
+  topY: number;
+}
+
+function solidWallTopY(propType: string, ceilingH: number): number {
+  if (propType === 'WALL_QUARTER') return ceilingH * 0.25;
+  if (propType === 'WALL_HALF') return ceilingH * 0.5;
+  if (propType === 'WALL_3_4' || propType === 'WALL_3_4_GLASS') return ceilingH * 0.75;
+  // SOLID_WALL / GLASS_WALL — treat as full occluders for a clear inspect view
+  return ceilingH;
+}
+
+function pointHitsOrbitWall(
+  x: number,
+  y: number,
+  z: number,
+  walls: OrbitWallCollider[],
+  margin = 0.14,
+): boolean {
+  for (const w of walls) {
+    if (y > w.topY + 0.08) continue;
+    const dx = x - w.cx;
+    const dz = z - w.cz;
+    const lx = dx * w.cos - dz * w.sin;
+    const lz = dx * w.sin + dz * w.cos;
+    if (Math.abs(lx) < w.hw + margin && Math.abs(lz) < w.hd + margin) return true;
+  }
+  return false;
+}
+
+/** Pull camera toward the subject until the path is clear of walls. */
+function clearViewFromTarget(
+  target: THREE.Vector3,
+  ideal: THREE.Vector3,
+  walls: OrbitWallCollider[],
+  minDist = 1.55,
+): THREE.Vector3 {
+  if (!walls.length) return ideal.clone();
+  const dir = ideal.clone().sub(target);
+  const maxDist = dir.length();
+  if (maxDist < 1e-4) return ideal.clone();
+  dir.multiplyScalar(1 / maxDist);
+
+  const steps = 28;
+  let hitAt = maxDist;
+  for (let i = 1; i <= steps; i++) {
+    const t = (i / steps) * maxDist;
+    const px = target.x + dir.x * t;
+    const py = target.y + dir.y * t;
+    const pz = target.z + dir.z * t;
+    if (pointHitsOrbitWall(px, py, pz, walls, 0.12)) {
+      hitAt = Math.max(minDist, t - 0.28);
+      break;
+    }
+  }
+
+  let dist = Math.min(maxDist, hitAt);
+  for (let k = 0; k < 10; k++) {
+    const px = target.x + dir.x * dist;
+    const py = target.y + dir.y * dist;
+    const pz = target.z + dir.z * dist;
+    if (!pointHitsOrbitWall(px, py, pz, walls, 0.2)) break;
+    dist = Math.max(minDist, dist * 0.88);
+  }
+  return new THREE.Vector3(
+    target.x + dir.x * dist,
+    target.y + dir.y * dist,
+    target.z + dir.z * dist,
+  );
+}
+
+function orbitIdealPosition(
+  target: THREE.Vector3,
+  dist: number,
+  polar: number,
+  azimuth: number,
+): THREE.Vector3 {
+  return new THREE.Vector3(
+    target.x + Math.sin(polar) * Math.sin(azimuth) * dist,
+    target.y + Math.cos(polar) * dist,
+    target.z + Math.sin(polar) * Math.cos(azimuth) * dist,
+  );
+}
+
+/** Clear distance along an orbit ray (before any pull-in). */
+function orbitClearDistance(
+  target: THREE.Vector3,
+  dist: number,
+  polar: number,
+  azimuth: number,
+  walls: OrbitWallCollider[],
+): number {
+  const ideal = orbitIdealPosition(target, dist, polar, azimuth);
+  return clearViewFromTarget(target, ideal, walls, 1.55).distanceTo(target);
+}
+
+/**
+ * Prefer lifting (more top-down) over yanking distance — keeps orbit smooth near walls.
+ */
+function resolveOrbitClearance(
+  target: THREE.Vector3,
+  dist: number,
+  basePolar: number,
+  azimuth: number,
+  walls: OrbitWallCollider[],
+): { polar: number; dist: number } {
+  if (!walls.length) return { polar: basePolar, dist };
+  const polarSteps = [
+    basePolar,
+    basePolar * 0.88,
+    basePolar * 0.72,
+    Math.min(basePolar, Math.PI / 4.8),
+    Math.min(basePolar, Math.PI / 5.8),
+    Math.min(basePolar, Math.PI / 7.2),
+    Math.PI / 9,
+  ];
+  for (const pol of polarSteps) {
+    const clear = orbitClearDistance(target, dist, pol, azimuth, walls);
+    if (clear >= dist * 0.88) return { polar: pol, dist };
+  }
+  // Last resort: keep a lifted angle and accept a shorter distance
+  const lifted = Math.PI / 8;
+  const clear = orbitClearDistance(target, dist, lifted, azimuth, walls);
+  return { polar: lifted, dist: Math.max(1.7, clear) };
+}
+
+/** Choose an azimuth that keeps distance, lifting only when needed for clear LOS. */
+function resolveClearOrbitPose(
+  target: THREE.Vector3,
+  dist: number,
+  polar: number,
+  preferredAzimuth: number,
+  walls: OrbitWallCollider[],
+): { pos: THREE.Vector3; azimuth: number; polar: number; dist: number } {
+  if (!walls.length) {
+    const pos = orbitIdealPosition(target, dist, polar, preferredAzimuth);
+    return { pos, azimuth: preferredAzimuth, polar, dist };
+  }
+
+  let bestAz = preferredAzimuth;
+  let best = resolveOrbitClearance(target, dist, polar, preferredAzimuth, walls);
+  let bestScore = best.dist - (polar - best.polar) * 0.3;
+
+  const samples = 24;
+  for (let i = 0; i < samples; i++) {
+    const step = Math.ceil((i + 1) / 2) * ((Math.PI * 2) / samples);
+    const az = preferredAzimuth + (i % 2 === 0 ? step : -step);
+    const cleared = resolveOrbitClearance(target, dist, polar, az, walls);
+    const azDelta = Math.abs(Math.atan2(Math.sin(az - preferredAzimuth), Math.cos(az - preferredAzimuth)));
+    const score = cleared.dist - (polar - cleared.polar) * 0.35 - azDelta * 0.12;
+    if (score > bestScore) {
+      bestScore = score;
+      bestAz = az;
+      best = cleared;
+    }
+    if (cleared.dist >= dist * 0.92 && cleared.polar >= polar * 0.92) {
+      bestAz = az;
+      best = cleared;
+      break;
+    }
+  }
+
+  const pos = orbitIdealPosition(target, best.dist, best.polar, bestAz);
+  return { pos, azimuth: bestAz, polar: best.polar, dist: best.dist };
+}
+
 export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
   layout,
   stackedLayouts = [],
@@ -2701,11 +3255,13 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
   lockedKeysRef.current = lockedKeys;
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
   const roofMeshRef = useRef<THREE.Mesh | null>(null);
   const pickablesRef = useRef<THREE.Object3D[]>([]);
   const savedCameraRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const preWalkCamRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const doorStatesRef = useRef<Map<number, DoorRuntimeState>>(new Map());
+  const walkAvatarRef = useRef<THREE.Group | null>(null);
   const walkStateRef = useRef<{
     active: boolean;
     x: number;
@@ -2716,19 +3272,35 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     isLooking: boolean;
     lastX: number;
     lastY: number;
+    name: string;
+    gender: 'MALE' | 'FEMALE';
+    phase: number;
+    moving: boolean;
+    /** Right-drag on floor relocates the avatar */
+    isPlacing: boolean;
+    /** Feet height (stairs / floor) */
+    y: number;
   }>({
     active: false,
     x: 0,
     z: 0,
     yaw: 0,
-    pitch: -0.04,
+    pitch: 0.22,
     keys: new Set(),
     isLooking: false,
     lastX: 0,
     lastY: 0,
+    name: 'Walkthrough',
+    gender: 'MALE',
+    phase: 0,
+    moving: false,
+    y: 0,
+    isPlacing: false,
   });
   /** Latest walk collision test from the WebGL scene effect (used when entering Person View). */
   const walkBlockedFnRef = useRef<((wx: number, wz: number) => boolean) | null>(null);
+  /** Wall occluders for focus / auto-orbit clear-view camera. */
+  const orbitWallsRef = useRef<OrbitWallCollider[]>([]);
   const focusOrbitRef = useRef(false);
   const focusAnimRef = useRef<number | null>(null);
   const autoOrbitRef = useRef<{
@@ -2738,7 +3310,12 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     polar: number;
     azimuth: number;
     speed: number;
+    /** Smoothed distance / polar while dodging walls (avoids snap jumps). */
+    smoothDist: number;
+    smoothPolar: number;
   } | null>(null);
+  /** Smoothed camera pos for manual focus-orbit wall avoidance. */
+  const focusCamSmoothRef = useRef<THREE.Vector3 | null>(null);
   const [focusOrbit, setFocusOrbit] = useState(false);
   const [walkPerson, setWalkPerson] = useState<{ name: string } | null>(null);
   const [preset, setPreset] = useState<'photo' | 'iso' | 'top' | 'eye'>(editMode ? 'top' : 'photo');
@@ -2918,11 +3495,12 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     // Perfect inspect framing: look down from above/side, then auto-orbit around subject
     const dist = Math.max(3.8, Math.min(9.5, Math.hypot(floorW, floorD) * 0.09));
     const polar = Math.PI / 3.35; // ~54° from zenith — clear top→down read of person/desk
-    const endPos = new THREE.Vector3(
-      target.x + Math.sin(polar) * Math.sin(azimuth) * dist,
-      target.y + Math.cos(polar) * dist,
-      target.z + Math.sin(polar) * Math.cos(azimuth) * dist,
-    );
+    const walls = orbitWallsRef.current;
+    const clearPose = resolveClearOrbitPose(target, dist, polar, azimuth, walls);
+    const endPos = clearPose.pos;
+    azimuth = clearPose.azimuth;
+    const orbitPolar = clearPose.polar;
+    const orbitDist = Math.max(dist * 0.55, clearPose.dist);
     const endTarget = target.clone();
 
     const duration = 480;
@@ -2938,15 +3516,18 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         focusAnimRef.current = requestAnimationFrame(step);
       } else {
         focusAnimRef.current = null;
-        // Start continuous automatic orbit around the selection
+        // Start continuous automatic orbit around the selection (walls avoided each frame)
         autoOrbitRef.current = {
           active: true,
           target: endTarget.clone(),
-          dist,
-          polar,
+          dist: orbitDist,
+          polar: orbitPolar,
           azimuth,
           speed: 0.45, // rad/s — smooth showcase spin
+          smoothDist: orbitDist,
+          smoothPolar: orbitPolar,
         };
+        focusCamSmoothRef.current = null;
         savedCameraRef.current = { pos: cam.position.clone(), target: ctrl.target.clone() };
         localStorage.setItem(
           camStorageKey,
@@ -3013,7 +3594,28 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     return () => window.clearTimeout(id);
   }, [focusNonce, layout.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const enterWalkMode = (x: number, z: number, name: string) => {
+  const ensureWalkAvatar = (name: string, gender: 'MALE' | 'FEMALE') => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const existing = walkAvatarRef.current;
+    if (existing) {
+      scene.remove(existing);
+      walkAvatarRef.current = null;
+    }
+    const avatar = buildWalkingPerson(gender, name);
+    avatar.position.set(walkStateRef.current.x, 0, walkStateRef.current.z);
+    // Model faces +Z; walk forward is −Z at yaw 0
+    avatar.rotation.y = walkStateRef.current.yaw + Math.PI;
+    scene.add(avatar);
+    walkAvatarRef.current = avatar;
+  };
+
+  const enterWalkMode = (
+    x: number,
+    z: number,
+    name: string,
+    gender: 'MALE' | 'FEMALE' = 'MALE',
+  ) => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
@@ -3054,12 +3656,20 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     walkStateRef.current.x = clampedX;
     walkStateRef.current.z = clampedZ;
     walkStateRef.current.yaw = 0;
-    walkStateRef.current.pitch = -0.04;
+    walkStateRef.current.pitch = 0.22;
     walkStateRef.current.keys.clear();
     walkStateRef.current.isLooking = false;
-    cam.position.set(clampedX, 1.65, clampedZ);
-    cam.rotation.order = 'YXZ';
-    cam.rotation.set(-0.04, 0, 0, 'YXZ');
+    walkStateRef.current.isPlacing = false;
+    walkStateRef.current.name = name;
+    walkStateRef.current.gender = gender;
+    walkStateRef.current.phase = 0;
+    walkStateRef.current.moving = false;
+    walkStateRef.current.y = 0;
+    ensureWalkAvatar(name, gender);
+    // Third-person start pose behind the avatar
+    const dist = 3.1;
+    cam.position.set(clampedX, 2.1, clampedZ + dist);
+    cam.lookAt(clampedX, 1.35, clampedZ);
     setWalkPerson({ name });
     // Focus canvas so WASD / arrows are not eaten by toolbar buttons or sidebars
     requestAnimationFrame(() => {
@@ -3078,7 +3688,14 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
     walkStateRef.current.active = false;
     walkStateRef.current.keys.clear();
     walkStateRef.current.isLooking = false;
+    walkStateRef.current.isPlacing = false;
     setWalkPerson(null);
+    const avatar = walkAvatarRef.current;
+    const scene = sceneRef.current;
+    if (avatar && scene) {
+      scene.remove(avatar);
+      walkAvatarRef.current = null;
+    }
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (cam && ctrl) {
@@ -3162,6 +3779,7 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       const height = Math.max(1, container.clientHeight);
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0xeef2f6);
+      sceneRef.current = scene;
 
       const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 400);
       if (savedCameraRef.current) {
@@ -3182,10 +3800,6 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.touchAction = 'none';
-      const preventBrowserPinchZoom = (ev: WheelEvent) => {
-        if (ev.ctrlKey || ev.metaKey) ev.preventDefault();
-      };
-      renderer.domElement.addEventListener('wheel', preventBrowserPinchZoom, { passive: false });
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       container.appendChild(renderer.domElement);
@@ -3195,10 +3809,18 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       controls.dampingFactor = 0.08;
       // Screen-space pan so dragging vertically moves the view up/down as expected
       controls.screenSpacePanning = true;
+      controls.zoomToCursor = true;
+      controls.zoomSpeed = 1.8;
+      controls.panSpeed = 1.0;
       controls.mouseButtons = {
         LEFT: THREE.MOUSE.PAN,
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.ROTATE,
+      };
+      // Trackpad: 1-finger/drag already via mouseButtons; 2-finger handled in custom wheel below
+      controls.touches = {
+        ONE: THREE.TOUCH.PAN,
+        TWO: THREE.TOUCH.DOLLY_PAN,
       };
       // Always allow orbit — edit mode uses left-drag for object moves when not in focus-orbit
       controls.enableRotate = true;
@@ -3206,6 +3828,45 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       if (focusOrbitRef.current) setFocusOrbitLimits(controls);
       controls.minDistance = 0.8;
       controls.maxDistance = Math.max(140, Math.hypot(floorW, floorD) * 2.5);
+
+      // Trackpad: 2-finger scroll = pan, pinch (ctrl/meta) = zoom. Mouse wheel = zoom.
+      // Capture-phase so OrbitControls' default "all wheel = zoom" does not fight us.
+      const onTrackpadWheel = (ev: WheelEvent) => {
+        ev.preventDefault();
+        if (walkStateRef.current.active || !controls.enabled) return;
+
+        const isPinch = ev.ctrlKey || ev.metaKey;
+        let dx = ev.deltaX;
+        let dy = ev.deltaY;
+        if (ev.deltaMode === 1) {
+          dx *= 16;
+          dy *= 16;
+        } else if (ev.deltaMode === 2) {
+          dx *= renderer.domElement.clientHeight;
+          dy *= renderer.domElement.clientHeight;
+        }
+
+        // Discrete mouse wheel notches → zoom; smooth trackpad scroll → pan
+        const isMouseWheelZoom =
+          !isPinch &&
+          Math.abs(dx) < 1 &&
+          ev.deltaMode === 0 &&
+          Math.abs(dy) >= 40 &&
+          Math.abs(dy) % 10 === 0;
+
+        if (isPinch || isMouseWheelZoom) {
+          ev.stopImmediatePropagation();
+          // Trackpad pinch deltas are small; use a higher gain so 2-finger zoom feels snappy.
+          const zoomGain = isPinch ? 0.07 : 0.02;
+          const scale = Math.pow(0.95, controls.zoomSpeed * Math.abs(dy) * zoomGain);
+          if (dy < 0) controls.dollyIn(scale);
+          else if (dy > 0) controls.dollyOut(scale);
+        } else {
+          ev.stopImmediatePropagation();
+          controls.pan(dx * controls.panSpeed, dy * controls.panSpeed);
+        }
+      };
+      renderer.domElement.addEventListener('wheel', onTrackpadWheel, { passive: false, capture: true });
       if (savedCameraRef.current) {
         controls.target.copy(savedCameraRef.current.target);
       } else {
@@ -3230,6 +3891,8 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       dirLight.shadow.camera.top = 20;
       dirLight.shadow.camera.bottom = -20;
       scene.add(dirLight);
+
+      const zoneLabels: THREE.Object3D[] = [];
 
       // Collect stairwell cutouts for STAIR_DOWN props so descending steps are visible through the floor
       const downStairHoles: FloorHole[] = (layout.props ?? [])
@@ -3289,8 +3952,9 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         z: toM(py) - floorD / 2,
       });
 
-      // Bobbing purple focus arrows (collected while building highlighted people)
+      // Bobbing purple focus arrows + blinking focus chairs (collected while building)
       const focusArrows: THREE.Object3D[] = [];
+      const focusBlinkMats: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial> = [];
 
       // Render Rooms & Glass Materials (supports per-object & global glass style)
       const patternCache = new globalThis.Map<GlassTextureType, THREE.CanvasTexture | null>();
@@ -3320,32 +3984,96 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
 
         const isRoomSel = selected?.kind === 'room' && selected.id === room.id;
         const isRoomHi = highlightTarget?.roomId === room.id;
+        const isZone = room.wall_style === 'OPEN';
 
-        // Subtle room floor zone pad (respects custom room.color)
-        const defaultPadColor =
-          room.room_type === 'MEETING' ? '#e0f2fe' : room.room_type === 'SERVER' ? '#e2e8f0' : '#f8fafc';
-        const padColor =
-          room.color && !['#1e293b', '#0f172a', '#1e1b4b', '#172554'].includes(room.color.toLowerCase())
-            ? room.color
-            : defaultPadColor;
-        const pad = new THREE.Mesh(
-          createPlaneGeometryWithHoles(rw - 0.1, rd - 0.1, center.x, center.z, downStairHoles),
-          new THREE.MeshStandardMaterial({
-            color: padColor,
-            roughness: 0.3,
-          }),
-        );
-        pad.rotation.x = -Math.PI / 2;
-        pad.position.set(center.x, 0.004, center.z);
-        pad.receiveShadow = true;
-        registerPickable(pad, { kind: 'room', id: room.id });
-        scene.add(pad);
+        // Subtle room floor zone pad (invisible zones stay nearly transparent)
+        if (!isZone || isRoomSel || isRoomHi) {
+          const defaultPadColor =
+            room.room_type === 'MEETING' ? '#e0f2fe' : room.room_type === 'SERVER' ? '#e2e8f0' : '#f8fafc';
+          const padColor =
+            isZone
+              ? '#ede9fe'
+              : room.color && !['#1e293b', '#0f172a', '#1e1b4b', '#172554'].includes(room.color.toLowerCase())
+                ? room.color
+                : defaultPadColor;
+          const pad = new THREE.Mesh(
+            createPlaneGeometryWithHoles(rw - 0.1, rd - 0.1, center.x, center.z, downStairHoles),
+            new THREE.MeshStandardMaterial({
+              color: padColor,
+              roughness: 0.3,
+              transparent: isZone,
+              opacity: isZone ? 0.22 : 1,
+            }),
+          );
+          pad.rotation.x = -Math.PI / 2;
+          pad.position.set(center.x, isZone ? 0.006 : 0.004, center.z);
+          pad.receiveShadow = !isZone;
+          registerPickable(pad, { kind: 'room', id: room.id });
+          scene.add(pad);
+        } else {
+          // Invisible hit plane so zones stay selectable in 3D
+          const hit = new THREE.Mesh(
+            new THREE.PlaneGeometry(rw, rd),
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }),
+          );
+          hit.rotation.x = -Math.PI / 2;
+          hit.position.set(center.x, 0.005, center.z);
+          registerPickable(hit, { kind: 'room', id: room.id });
+          scene.add(hit);
+        }
+
+        // Floating name for invisible zones
+        if (isZone) {
+          const labelCanvas = document.createElement('canvas');
+          labelCanvas.width = 512;
+          labelCanvas.height = 96;
+          const ctx = labelCanvas.getContext('2d');
+          if (ctx) {
+            ctx.clearRect(0, 0, 512, 96);
+            ctx.fillStyle = 'rgba(91, 33, 182, 0.88)';
+            const rx = 40;
+            const ry = 18;
+            const rwL = 432;
+            const rhL = 60;
+            const rr = 16;
+            ctx.beginPath();
+            ctx.moveTo(rx + rr, ry);
+            ctx.lineTo(rx + rwL - rr, ry);
+            ctx.quadraticCurveTo(rx + rwL, ry, rx + rwL, ry + rr);
+            ctx.lineTo(rx + rwL, ry + rhL - rr);
+            ctx.quadraticCurveTo(rx + rwL, ry + rhL, rx + rwL - rr, ry + rhL);
+            ctx.lineTo(rx + rr, ry + rhL);
+            ctx.quadraticCurveTo(rx, ry + rhL, rx, ry + rhL - rr);
+            ctx.lineTo(rx, ry + rr);
+            ctx.quadraticCurveTo(rx, ry, rx + rr, ry);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#faf5ff';
+            ctx.font = 'bold 36px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(room.name || 'Zone', 256, 50, 400);
+          }
+          const labelTex = new THREE.CanvasTexture(labelCanvas);
+          labelTex.colorSpace = THREE.SRGBColorSpace;
+          const label = new THREE.Sprite(
+            new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthWrite: false }),
+          );
+          label.scale.set(2.4, 0.45, 1);
+          label.position.set(center.x, 1.1, center.z - rd / 2 + 0.4);
+          label.userData.isZoneLabel = true;
+          zoneLabels.push(label);
+          scene.add(label);
+        }
 
         // No default room walls — only wall props the user added are rendered.
         if (isRoomSel || isRoomHi) {
           const outline = new THREE.Mesh(
             new THREE.RingGeometry(Math.min(rw, rd) * 0.45, Math.min(rw, rd) * 0.47, 4),
-            new THREE.MeshBasicMaterial({ color: isRoomSel ? 0x2563eb : 0xd97706, side: THREE.DoubleSide }),
+            new THREE.MeshBasicMaterial({
+              color: isRoomSel ? (isZone ? 0x7c3aed : 0x2563eb) : 0xd97706,
+              side: THREE.DoubleSide,
+            }),
           );
           outline.rotation.x = -Math.PI / 2;
           outline.rotation.z = Math.PI / 4;
@@ -3370,88 +4098,101 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
           const tableGroup = new THREE.Group();
           tableGroup.position.set(tCenter.x, 0, tCenter.z);
           tableGroup.rotation.y = (-table.rotation * Math.PI) / 180;
+          const isSeatOnly = table.table_type === 'SEAT_ONLY';
 
-          // Matte Desk Surface (supports custom table.color)
-          const deskColor = isTableSel
-            ? 0xdbeafe
-            : isTableHi
-              ? 0xfef3c7
-              : table.color
-                ? new THREE.Color(table.color).getHex()
-                : 0xfcfcfd;
-          const deskMat = new THREE.MeshStandardMaterial({
-            color: deskColor,
-            roughness: 0.45,
-            metalness: 0.05,
-          });
-          const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.6 });
-
-          const deskH = 0.74;
-          let topMesh: THREE.Mesh;
-          if (table.table_type === 'ROUND') {
-            topMesh = new THREE.Mesh(new THREE.CylinderGeometry(tw / 2, tw / 2, 0.04, 28), deskMat);
-            topMesh.scale.z = td / tw;
-          } else {
-            topMesh = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.04, td), deskMat);
-          }
-          topMesh.position.y = deskH;
-          topMesh.castShadow = true;
-          topMesh.receiveShadow = true;
-          registerPickable(topMesh, { kind: 'table', id: table.id });
-          tableGroup.add(topMesh);
-
-          if (table.table_type === 'ROUND') {
-            // Round table pedestal + 4 legs
-            const legX = tw / 2 - 0.14;
-            const legZ = td / 2 - 0.14;
-            [
-              [-legX, -legZ],
-              [legX, -legZ],
-              [-legX, legZ],
-              [legX, legZ],
-            ].forEach(([lx, lz]) => {
-              const leg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH, 0.045), legMat);
-              leg.position.set(lx, deskH / 2, lz);
-              leg.castShadow = true;
-              tableGroup.add(leg);
-            });
-          } else {
-            // Closed both-side end panels (top to bottom)
-            const panelMat = new THREE.MeshStandardMaterial({
+          // Matte Desk Surface (skipped for standalone seats — chair only)
+          if (!isSeatOnly) {
+            const deskColor = isTableSel
+              ? 0xdbeafe
+              : isTableHi
+                ? 0xfef3c7
+                : table.color
+                  ? new THREE.Color(table.color).getHex()
+                  : 0xfcfcfd;
+            const deskMat = new THREE.MeshStandardMaterial({
               color: deskColor,
-              roughness: 0.55,
+              roughness: 0.45,
               metalness: 0.05,
             });
-            [-tw / 2 + 0.02, tw / 2 - 0.02].forEach((px) => {
-              const sidePanel = new THREE.Mesh(new THREE.BoxGeometry(0.04, deskH, Math.max(0.1, td - 0.02)), panelMat);
-              sidePanel.position.set(px, deskH / 2, 0);
-              sidePanel.castShadow = true;
-              sidePanel.receiveShadow = true;
-              tableGroup.add(sidePanel);
-            });
+            const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.6 });
 
-            // Middle under-table partition (half-height from chair seat height up to desktop; empty underneath)
-            const midZ = table.table_type === 'SINGLE' ? td / 2 - 0.02 : 0;
-            const seatClearanceH = 0.42;
-            const dividerH = Math.max(0.15, deskH - seatClearanceH);
-            const midDivider = new THREE.Mesh(
-              new THREE.BoxGeometry(Math.max(0.1, tw - 0.06), dividerH, 0.03),
-              new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 }),
-            );
-            midDivider.position.set(0, seatClearanceH + dividerH / 2, midZ);
-            midDivider.castShadow = true;
-            midDivider.receiveShadow = true;
-            tableGroup.add(midDivider);
-          }
+            const deskH = 0.74;
+            let topMesh: THREE.Mesh;
+            if (table.table_type === 'ROUND') {
+              topMesh = new THREE.Mesh(new THREE.CylinderGeometry(tw / 2, tw / 2, 0.04, 28), deskMat);
+              topMesh.scale.z = td / tw;
+            } else {
+              topMesh = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.04, td), deskMat);
+            }
+            topMesh.position.y = deskH;
+            topMesh.castShadow = true;
+            topMesh.receiveShadow = true;
+            registerPickable(topMesh, { kind: 'table', id: table.id });
+            tableGroup.add(topMesh);
 
-          // Subtle desk seam / divider on DOUBLE desks
-          if (table.table_type === 'DOUBLE') {
-            const seam = new THREE.Mesh(
-              new THREE.BoxGeometry(tw - 0.06, 0.008, 0.015),
-              new THREE.MeshStandardMaterial({ color: 0xcbd5e1 }),
+            if (table.table_type === 'ROUND') {
+              // Round table pedestal + 4 legs
+              const legX = tw / 2 - 0.14;
+              const legZ = td / 2 - 0.14;
+              [
+                [-legX, -legZ],
+                [legX, -legZ],
+                [-legX, legZ],
+                [legX, legZ],
+              ].forEach(([lx, lz]) => {
+                const leg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH, 0.045), legMat);
+                leg.position.set(lx, deskH / 2, lz);
+                leg.castShadow = true;
+                tableGroup.add(leg);
+              });
+            } else {
+              // Closed both-side end panels (top to bottom)
+              const panelMat = new THREE.MeshStandardMaterial({
+                color: deskColor,
+                roughness: 0.55,
+                metalness: 0.05,
+              });
+              [-tw / 2 + 0.02, tw / 2 - 0.02].forEach((px) => {
+                const sidePanel = new THREE.Mesh(new THREE.BoxGeometry(0.04, deskH, Math.max(0.1, td - 0.02)), panelMat);
+                sidePanel.position.set(px, deskH / 2, 0);
+                sidePanel.castShadow = true;
+                sidePanel.receiveShadow = true;
+                tableGroup.add(sidePanel);
+              });
+
+              // Middle under-table partition (half-height from chair seat height up to desktop; empty underneath)
+              const midZ = table.table_type === 'SINGLE' ? td / 2 - 0.02 : 0;
+              const seatClearanceH = 0.42;
+              const dividerH = Math.max(0.15, deskH - seatClearanceH);
+              const midDivider = new THREE.Mesh(
+                new THREE.BoxGeometry(Math.max(0.1, tw - 0.06), dividerH, 0.03),
+                new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 }),
+              );
+              midDivider.position.set(0, seatClearanceH + dividerH / 2, midZ);
+              midDivider.castShadow = true;
+              midDivider.receiveShadow = true;
+              tableGroup.add(midDivider);
+            }
+
+            // Subtle desk seam / divider on DOUBLE desks
+            if (table.table_type === 'DOUBLE') {
+              const seam = new THREE.Mesh(
+                new THREE.BoxGeometry(tw - 0.06, 0.008, 0.015),
+                new THREE.MeshStandardMaterial({ color: 0xcbd5e1 }),
+              );
+              seam.position.y = deskH + 0.022;
+              tableGroup.add(seam);
+            }
+          } else {
+            // Invisible pick pad so standalone seats stay selectable in 3D
+            const pad = new THREE.Mesh(
+              new THREE.CircleGeometry(Math.max(tw, td) * 0.55, 20),
+              new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.001, depthWrite: false }),
             );
-            seam.position.y = deskH + 0.022;
-            tableGroup.add(seam);
+            pad.rotation.x = -Math.PI / 2;
+            pad.position.y = 0.02;
+            registerPickable(pad, { kind: 'table', id: table.id });
+            tableGroup.add(pad);
           }
 
           // Seats (Ergonomic Chairs) & Real Assigned/Mapped Assets Only
@@ -3478,7 +4219,8 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             if (layers.seats) {
               const chair = buildErgonomicChair(occupied, isSeatSel || seatAssetSelected, isSeatHi, seat.color);
               if (focusSeat) {
-                paintHighlightGlow(chair, isSeatSel || seatAssetSelected ? 0x3b82f6 : 0xf59e0b, 0.35);
+                paintHighlightGlow(chair, isSeatSel || seatAssetSelected ? 0x3b82f6 : 0xf59e0b, 0.45);
+                focusBlinkMats.push(...collectGlowMaterials(chair));
               }
               if (layers.employees && seat.current_assignment) {
                 const empDetail = seat.current_assignment.employee_detail;
@@ -3507,6 +4249,10 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             }
 
             // Place Systems on the desk ONLY for assets mapped to this seat or assigned to the seated employee
+            // Standalone seats have no desk surface — skip hardware placement
+            if (isSeatOnly) return;
+
+            const deskH = 0.74;
             const deskEdgeZ =
               seat.side === 'TOP'
                 ? -td / 2 + 0.24
@@ -3691,15 +4437,6 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             signH,
             depth,
           );
-          // Top-down view: vertical signs are edge-on — floor pin makes them pickable/visible
-          const floorPin = new THREE.Mesh(
-            new THREE.CircleGeometry(Math.max(0.18, signW * 0.12), 28),
-            new THREE.MeshBasicMaterial({ color: 0x4f46e5, transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
-          );
-          floorPin.rotation.x = -Math.PI / 2;
-          floorPin.position.set(0, -elev + 0.04, depth / 2);
-          floorPin.userData.preserveColor = true;
-          propObj.add(floorPin);
           if (selected?.kind === 'prop' && selected.id === prop.id) {
             const topGuide = new THREE.Mesh(
               new THREE.BoxGeometry(signW, 0.03, Math.max(0.12, depth)),
@@ -3721,14 +4458,6 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             signH,
             depth,
           );
-          const floorPin = new THREE.Mesh(
-            new THREE.CircleGeometry(Math.max(0.18, signW * 0.14), 28),
-            new THREE.MeshBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
-          );
-          floorPin.rotation.x = -Math.PI / 2;
-          floorPin.position.set(0, -elev + 0.04, depth / 2);
-          floorPin.userData.preserveColor = true;
-          propObj.add(floorPin);
           if (selected?.kind === 'prop' && selected.id === prop.id) {
             const topGuide = new THREE.Mesh(
               new THREE.BoxGeometry(signW, 0.03, Math.max(0.12, depth)),
@@ -3744,6 +4473,12 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         } else if (prop.prop_type === 'COFFEE_MACHINE') {
           propObj = buildCoffeeMachine();
           propObj.position.set(pPos.x, baseY, pPos.z);
+        } else if (prop.prop_type === 'REFRIGERATOR') {
+          propObj = buildRefrigerator();
+          propObj.position.set(pPos.x, 0, pPos.z);
+        } else if (prop.prop_type === 'WATER_FILTER') {
+          propObj = buildWaterFilter();
+          propObj.position.set(pPos.x, 0, pPos.z);
         } else if (prop.prop_type === 'CEILING_LIGHT') {
           propObj = buildCeilingLight(
             Math.max(0.3, pw),
@@ -3972,6 +4707,8 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
           prop.prop_type !== 'AC_UNIT' &&
           prop.prop_type !== 'VENDING_MACHINE' &&
           prop.prop_type !== 'COFFEE_MACHINE' &&
+          prop.prop_type !== 'REFRIGERATOR' &&
+          prop.prop_type !== 'WATER_FILTER' &&
           prop.prop_type !== 'WINDOW_SINGLE' &&
           prop.prop_type !== 'WINDOW_DOUBLE'
         ) {
@@ -3984,7 +4721,9 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             }
           });
         } else if (
-          prop.prop_type === 'VENDING_MACHINE' &&
+          (prop.prop_type === 'VENDING_MACHINE' ||
+            prop.prop_type === 'REFRIGERATOR' ||
+            prop.prop_type === 'WATER_FILTER') &&
           prop.color &&
           prop.color.toLowerCase() !== '#ffffff'
         ) {
@@ -4099,10 +4838,25 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         downX = e.clientX;
         downY = e.clientY;
         if (walkStateRef.current.active) {
-          walkStateRef.current.isLooking = true;
+          // Right-click / middle-click / Alt+left: drag avatar to a new floor spot
+          const placeGesture = e.button === 2 || e.button === 1 || (e.button === 0 && e.altKey);
+          if (placeGesture) {
+            const pt = getFloorPoint(e.clientX, e.clientY);
+            if (pt && !isWalkBlocked(pt.x, pt.z)) {
+              walkStateRef.current.x = Math.max(-floorW / 2 + 0.4, Math.min(floorW / 2 - 0.4, pt.x));
+              walkStateRef.current.z = Math.max(-floorD / 2 + 0.4, Math.min(floorD / 2 - 0.4, pt.z));
+              walkStateRef.current.y = getWalkFloorY(walkStateRef.current.x, walkStateRef.current.z);
+            }
+            walkStateRef.current.isPlacing = true;
+            walkStateRef.current.isLooking = false;
+          } else {
+            walkStateRef.current.isLooking = true;
+            walkStateRef.current.isPlacing = false;
+          }
           walkStateRef.current.lastX = e.clientX;
           walkStateRef.current.lastY = e.clientY;
           mountRef.current?.focus({ preventScroll: true });
+          e.preventDefault();
           e.stopImmediatePropagation();
           return;
         }
@@ -4171,13 +4925,26 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
 
       const onPointerMove = (e: PointerEvent) => {
         if (walkStateRef.current.active) {
-          if (walkStateRef.current.isLooking) {
+          if (walkStateRef.current.isPlacing) {
+            const pt = getFloorPoint(e.clientX, e.clientY);
+            if (pt) {
+              const nx = Math.max(-floorW / 2 + 0.4, Math.min(floorW / 2 - 0.4, pt.x));
+              const nz = Math.max(-floorD / 2 + 0.4, Math.min(floorD / 2 - 0.4, pt.z));
+              if (!isWalkBlocked(nx, nz)) {
+                walkStateRef.current.x = nx;
+                walkStateRef.current.z = nz;
+                walkStateRef.current.y = getWalkFloorY(nx, nz);
+              }
+            }
+            walkStateRef.current.lastX = e.clientX;
+            walkStateRef.current.lastY = e.clientY;
+          } else if (walkStateRef.current.isLooking) {
             const dx = e.clientX - walkStateRef.current.lastX;
             const dy = e.clientY - walkStateRef.current.lastY;
             walkStateRef.current.lastX = e.clientX;
             walkStateRef.current.lastY = e.clientY;
             walkStateRef.current.yaw -= dx * 0.0045;
-            walkStateRef.current.pitch = Math.max(-1.2, Math.min(1.2, walkStateRef.current.pitch - dy * 0.0045));
+            walkStateRef.current.pitch = Math.max(0.05, Math.min(1.15, walkStateRef.current.pitch + dy * 0.0045));
           }
           return;
         }
@@ -4215,6 +4982,7 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
       const onPointerUp = (e: PointerEvent) => {
         if (walkStateRef.current.active) {
           walkStateRef.current.isLooking = false;
+          walkStateRef.current.isPlacing = false;
           const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
           if (dist <= 5) {
             const rect = renderer.domElement.getBoundingClientRect();
@@ -4287,9 +5055,13 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         }
       };
 
+      const onContextMenu = (e: Event) => {
+        if (walkStateRef.current.active) e.preventDefault();
+      };
       renderer.domElement.addEventListener('pointerdown', onPointerDown, { capture: true });
       renderer.domElement.addEventListener('pointermove', onPointerMove);
       renderer.domElement.addEventListener('pointerup', onPointerUp);
+      renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
       const onResize = () => {
         if (!container) return;
@@ -4312,12 +5084,27 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         cos: number;
         sin: number;
       }
+      interface StairSurface {
+        cx: number;
+        cz: number;
+        hw: number;
+        hd: number;
+        cos: number;
+        sin: number;
+        kind: 'UP' | 'DOWN';
+        stepCount: number;
+        stepW: number;
+        stepH: number;
+      }
       const wallColliders: WalkCollider[] = [];
+      const stairSurfaces: StairSurface[] = [];
+      const orbitWalls: OrbitWallCollider[] = [];
       (layout.props ?? []).forEach((p) => {
         if (
           p.prop_type === 'GLASS_WALL' ||
           p.prop_type === 'SOLID_WALL' ||
           p.prop_type === 'WALL_HALF' ||
+          p.prop_type === 'WALL_QUARTER' ||
           p.prop_type === 'WALL_3_4' ||
           p.prop_type === 'WALL_3_4_GLASS'
         ) {
@@ -4328,25 +5115,76 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             x: toM(p.x + p.width / 2) - floorW / 2,
             z: toM(p.y + p.height / 2) - floorD / 2,
           };
+          const topY = solidWallTopY(p.prop_type, wallH);
           const segs = getWallSegmentsTrimmed(p, layout.props ?? []);
           segs.forEach((seg) => {
             const segW = toM(seg.length);
             const localX = toM(seg.start + seg.length / 2 - p.width / 2);
-            wallColliders.push({
-              cx: pCenter.x + localX * cos,
-              cz: pCenter.z - localX * sin,
-              hw: segW / 2,
-              hd: Math.max(0.08, toM(p.height) / 2),
-              cos,
-              sin,
-            });
+            const cx = pCenter.x + localX * cos;
+            const cz = pCenter.z - localX * sin;
+            const hw = segW / 2;
+            const hd = Math.max(0.08, toM(p.height) / 2);
+            wallColliders.push({ cx, cz, hw, hd, cos, sin });
+            orbitWalls.push({ cx, cz, hw, hd, cos, sin, topY });
+          });
+        } else if (p.prop_type === 'STAIR' || p.prop_type === 'STAIR_DOWN') {
+          const rot = -(p.rotation * Math.PI) / 180;
+          const sw = Math.max(1.4, toM(p.width));
+          const sd = Math.max(1.0, toM(p.height));
+          const stepCount = STAIR_STEP_COUNT;
+          stairSurfaces.push({
+            cx: toM(p.x + p.width / 2) - floorW / 2,
+            cz: toM(p.y + p.height / 2) - floorD / 2,
+            hw: sw / 2,
+            hd: sd / 2,
+            cos: Math.cos(rot),
+            sin: Math.sin(rot),
+            kind: p.prop_type === 'STAIR_DOWN' ? 'DOWN' : 'UP',
+            stepCount,
+            stepW: sw / stepCount,
+            stepH: wallH / stepCount,
           });
         }
       });
+      orbitWallsRef.current = orbitWalls;
+
+      const getWalkFloorY = (wx: number, wz: number) => {
+        let y = 0;
+        for (const s of stairSurfaces) {
+          const dx = wx - s.cx;
+          const dz = wz - s.cz;
+          const lx = dx * s.cos - dz * s.sin;
+          const lz = dx * s.sin + dz * s.cos;
+          if (Math.abs(lx) > s.hw + 0.02 || Math.abs(lz) > s.hd + 0.02) continue;
+          const along = lx + s.hw; // 0 at bottom entry → full width at top
+          if (along <= 0.01) {
+            y = s.kind === 'DOWN' ? 0 : Math.max(y, 0);
+            continue;
+          }
+          const idx = Math.min(s.stepCount - 1, Math.max(0, Math.floor(along / s.stepW)));
+          if (s.kind === 'UP') {
+            y = Math.max(y, s.stepH * (idx + 1));
+          } else {
+            // Down stair owns the footprint — return immediately
+            return -s.stepH * (idx + 1);
+          }
+        }
+        return y;
+      };
 
       const isWalkBlocked = (wx: number, wz: number) => {
         if (wx < -floorW / 2 + 0.28 || wx > floorW / 2 - 0.28 || wz < -floorD / 2 + 0.28 || wz > floorD / 2 - 0.28) {
           return true;
+        }
+        // Allow free movement on stair footprints
+        for (const s of stairSurfaces) {
+          const dx = wx - s.cx;
+          const dz = wz - s.cz;
+          const lx = dx * s.cos - dz * s.sin;
+          const lz = dx * s.sin + dz * s.cos;
+          if (Math.abs(lx) <= s.hw + 0.05 && Math.abs(lz) <= s.hd + 0.05) {
+            return false;
+          }
         }
         const r = 0.2;
         for (const wc of wallColliders) {
@@ -4372,12 +5210,27 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         const ws = walkStateRef.current;
         const autoOrbit = autoOrbitRef.current;
         if (autoOrbit?.active && !ws.active) {
-          autoOrbit.azimuth += autoOrbit.speed * dt;
-          const { target, dist, polar, azimuth } = autoOrbit;
-          camera.position.set(
-            target.x + Math.sin(polar) * Math.sin(azimuth) * dist,
-            target.y + Math.cos(polar) * dist,
-            target.z + Math.sin(polar) * Math.cos(azimuth) * dist,
+          const { target, dist, polar } = autoOrbit;
+          const walls = orbitWallsRef.current;
+          // Look ahead so we ease before the wall, not after we hit it
+          const lookAz = autoOrbit.azimuth + autoOrbit.speed * 0.4;
+          const nowClear = resolveOrbitClearance(target, dist, polar, autoOrbit.azimuth, walls);
+          const aheadClear = resolveOrbitClearance(target, dist, polar, lookAz, walls);
+          const desiredPolar = Math.min(nowClear.polar, aheadClear.polar);
+          const desiredDist = Math.min(nowClear.dist, aheadClear.dist);
+
+          // Soft spring — slower ease keeps wall transitions buttery
+          const ease = 1 - Math.exp(-dt * 3.0);
+          autoOrbit.smoothDist += (desiredDist - autoOrbit.smoothDist) * ease;
+          autoOrbit.smoothPolar += (desiredPolar - autoOrbit.smoothPolar) * ease;
+
+          // Slow spin slightly while lifting over a wall, then resume
+          const liftAmount = Math.max(0, polar - autoOrbit.smoothPolar);
+          const speedScale = Math.max(0.42, 1 - liftAmount * 2.2);
+          autoOrbit.azimuth += autoOrbit.speed * speedScale * dt;
+
+          camera.position.copy(
+            orbitIdealPosition(target, autoOrbit.smoothDist, autoOrbit.smoothPolar, autoOrbit.azimuth),
           );
           controls.target.copy(target);
           camera.lookAt(target);
@@ -4405,9 +5258,11 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
           if (ws.keys.has('KeyD')) moveRight += 1;
           if (ws.keys.has('KeyA')) moveRight -= 1;
 
-          if (moveFwd !== 0 || moveRight !== 0) {
+          ws.moving = moveFwd !== 0 || moveRight !== 0;
+          if (ws.moving) {
             const len = Math.hypot(moveFwd, moveRight) || 1;
-            const speed = (ws.keys.has('ShiftLeft') || ws.keys.has('ShiftRight') ? 5.5 : 3.4) * dt;
+            const sprint = ws.keys.has('ShiftLeft') || ws.keys.has('ShiftRight');
+            const speed = (sprint ? 5.5 : 3.4) * dt;
             const nf = moveFwd / len;
             const nr = moveRight / len;
             const sinY = Math.sin(ws.yaw);
@@ -4425,13 +5280,78 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
               if (!isWalkBlocked(nextX, ws.z)) ws.x = nextX;
               else if (!isWalkBlocked(ws.x, nextZ)) ws.z = nextZ;
             }
+            ws.phase += dt * (sprint ? 11 : 8);
+          } else {
+            // Ease limbs back to idle
+            ws.phase *= Math.max(0, 1 - dt * 4);
           }
 
-          camera.position.set(ws.x, 1.65, ws.z);
-          camera.rotation.order = 'YXZ';
-          camera.rotation.set(ws.pitch, ws.yaw, 0, 'YXZ');
-        } else if (!autoOrbit?.active) {
-          controls.update();
+          // Spawn avatar if scene rebuilt while walking
+          if (!walkAvatarRef.current) {
+            const avatar = buildWalkingPerson(ws.gender, ws.name);
+            scene.add(avatar);
+            walkAvatarRef.current = avatar;
+          }
+          // Hide purple zone name tags while walking
+          for (const zl of zoneLabels) zl.visible = false;
+
+          // Climb / descend stairs — smooth height follow
+          const targetY = getWalkFloorY(ws.x, ws.z);
+          const heightEase = 1 - Math.exp(-dt * 14);
+          ws.y += (targetY - ws.y) * heightEase;
+
+          const avatar = walkAvatarRef.current;
+          if (avatar) {
+            avatar.position.set(ws.x, ws.y, ws.z);
+            avatar.rotation.y = ws.yaw + Math.PI;
+            const swing = ws.moving ? Math.sin(ws.phase) * 0.55 : 0;
+            const armSwing = ws.moving ? Math.sin(ws.phase) * 0.4 : 0;
+            const leftLeg = avatar.userData.leftLeg as THREE.Group | undefined;
+            const rightLeg = avatar.userData.rightLeg as THREE.Group | undefined;
+            const leftArm = avatar.userData.leftArm as THREE.Group | undefined;
+            const rightArm = avatar.userData.rightArm as THREE.Group | undefined;
+            const walkBody = avatar.userData.walkBody as THREE.Group | undefined;
+            if (leftLeg) leftLeg.rotation.x = swing;
+            if (rightLeg) rightLeg.rotation.x = -swing;
+            if (leftArm) leftArm.rotation.x = -armSwing;
+            if (rightArm) rightArm.rotation.x = armSwing;
+            if (walkBody) {
+              walkBody.position.y = ws.moving ? Math.abs(Math.sin(ws.phase)) * 0.035 : Math.sin(now * 0.003) * 0.008;
+            }
+          }
+
+          // Third-person follow camera — orbit behind the animated person
+          const pitch = Math.max(0.05, Math.min(1.15, ws.pitch));
+          const dist = 2.4 + pitch * 1.6;
+          const camH = ws.y + 1.15 + pitch * 1.35;
+          const behindX = Math.sin(ws.yaw) * dist;
+          const behindZ = Math.cos(ws.yaw) * dist;
+          camera.position.set(ws.x + behindX, camH, ws.z + behindZ);
+          camera.lookAt(ws.x, ws.y + 1.4, ws.z);
+        } else {
+          // Restore zone labels when not in Person View
+          for (const zl of zoneLabels) zl.visible = true;
+          if (!autoOrbit?.active) {
+            controls.update();
+            // Manual focus orbit: ease away from walls instead of snapping
+            if (focusOrbitRef.current && orbitWallsRef.current.length) {
+              const cleared = clearViewFromTarget(
+                controls.target,
+                camera.position.clone(),
+                orbitWallsRef.current,
+                1.4,
+              );
+              if (!focusCamSmoothRef.current) {
+                focusCamSmoothRef.current = camera.position.clone();
+              }
+              const ease = 1 - Math.exp(-dt * 3.4);
+              focusCamSmoothRef.current.lerp(cleared, ease);
+              camera.position.copy(focusCamSmoothRef.current);
+              camera.lookAt(controls.target);
+            } else {
+              focusCamSmoothRef.current = null;
+            }
+          }
         }
 
         // Smoothly animate hinged doors (open <-> closed)
@@ -4454,6 +5374,16 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         for (const arrow of focusArrows) {
           const baseY = typeof arrow.userData.baseY === 'number' ? arrow.userData.baseY : 1.55;
           arrow.position.y = baseY + Math.sin(now * 0.005) * 0.14;
+        }
+
+        // Blink focused chair glow (soft pulse so it stays readable)
+        if (focusBlinkMats.length) {
+          const pulse = 0.2 + (Math.sin(now * 0.009) * 0.5 + 0.5) * 0.95; // ~0.2 → 1.15
+          for (const mat of focusBlinkMats) {
+            const base =
+              typeof mat.userData.blinkBaseIntensity === 'number' ? mat.userData.blinkBaseIntensity : 0.45;
+            mat.emissiveIntensity = base * pulse;
+          }
         }
 
         renderer.render(scene, camera);
@@ -4490,10 +5420,18 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         cancelAnimationFrame(animId);
         window.removeEventListener('resize', onResize);
         resizeObs?.disconnect();
+        renderer.domElement.removeEventListener('wheel', onTrackpadWheel, { capture: true } as EventListenerOptions);
         renderer.domElement.removeEventListener('pointerdown', onPointerDown, { capture: true });
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
+        renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+        if (walkAvatarRef.current) {
+          scene.remove(walkAvatarRef.current);
+          walkAvatarRef.current = null;
+        }
         walkBlockedFnRef.current = null;
+        orbitWallsRef.current = [];
+        sceneRef.current = null;
         controls.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
@@ -4541,7 +5479,11 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
         if (personRaw) {
           e.preventDefault();
           try {
-            const person = JSON.parse(personRaw) as { id: number; full_name: string };
+            const person = JSON.parse(personRaw) as {
+              id: number;
+              full_name: string;
+              gender?: string;
+            };
             const rect = container.getBoundingClientRect();
             const mouse = new THREE.Vector2(
               ((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -4550,8 +5492,8 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             const rc = new THREE.Raycaster();
             rc.setFromCamera(mouse, cam);
 
-            // Check if dropped onto a chair/seat first
-            if (onDropEmployeeToSeat && pickablesRef.current.length > 0) {
+            // Check if dropped onto a chair/seat first (skip while already in Person View relocate)
+            if (!walkStateRef.current.active && onDropEmployeeToSeat && pickablesRef.current.length > 0) {
               const hits = rc.intersectObjects(pickablesRef.current, true);
               for (const hit of hits) {
                 let cur: THREE.Object3D | null = hit.object;
@@ -4569,7 +5511,8 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
 
             const pt = new THREE.Vector3();
             rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), pt);
-            enterWalkMode(pt.x, pt.z, person.full_name || 'Staff');
+            const gender = inferPersonGender(person.full_name || 'Staff', person.gender);
+            enterWalkMode(pt.x, pt.z, person.full_name || 'Staff', gender);
           } catch {
             // ignore
           }
@@ -4616,12 +5559,12 @@ export const FloorCanvas3D: React.FC<FloorCanvas3DProps> = React.memo(({
             }`}
         >
           {walkPerson
-            ? `PERSON VIEW (${walkPerson.name}) · Drag to look · WASD / Arrows walk · Q/E turn · Shift run · Esc exit`
+            ? `PERSON VIEW (${walkPerson.name}) · Animated avatar · Drag look · Right/Alt-drag place · WASD walk · Q/E turn · Shift run · Esc exit`
             : focusOrbit
               ? 'AUTO ORBIT · Circling selection · Click/drag to take control · Scroll zoom · Top↔down tilt locked'
               : editMode
                 ? '3D TOP VIEW (EDIT MODE) · Drag objects to move, drag floor to pan, drop from Objects sidebar'
-                : '3D OFFICE VIEW · Drag a person onto floor to walk · Click door to open/close · Right-drag to rotate'}
+                : '3D OFFICE VIEW · Drag a person onto floor for Person View · Click door to open/close · Right-drag to rotate'}
         </span>
         {walkPerson && (
           <button

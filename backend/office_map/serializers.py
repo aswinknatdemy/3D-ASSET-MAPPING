@@ -17,6 +17,7 @@ from .permissions import user_can_view_sensitive
 class EmployeeBriefSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source='department.name', read_only=True, default='')
     branch_name = serializers.CharField(source='branch.name', read_only=True, default='')
+    profile_photo_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Employee
@@ -30,13 +31,25 @@ class EmployeeBriefSerializer(serializers.ModelSerializer):
             'branch_name',
             'role',
             'gender',
+            'email',
+            'profile_photo_url',
         ]
+
+    def get_profile_photo_url(self, obj):
+        # Stub office-map employees have no uploaded photo yet — use a stable avatar.
+        name = (obj.full_name or obj.employee_code or 'Employee').strip() or 'Employee'
+        from urllib.parse import quote
+        return (
+            f"https://ui-avatars.com/api/?name={quote(name)}"
+            f"&background=4F46E5&color=fff&size=128&bold=true"
+        )
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get('request')
         if request and not user_can_view_sensitive(request.user):
             data.pop('employee_code', None)
+            data.pop('email', None)
         return data
 
 

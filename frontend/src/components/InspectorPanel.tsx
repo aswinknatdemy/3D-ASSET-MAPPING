@@ -510,7 +510,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-slate-900 truncate">{roomObj.name}</h3>
                 <p className="text-xs text-slate-500">
-                  {roomObj.room_type} · {roomObj.wall_style || 'GLASS'} Wall · {formatM(roomObj.width)} × {formatM(roomObj.height)}
+                  {roomObj.wall_style === 'OPEN'
+                    ? `Invisible Zone · ${formatM(roomObj.width)} × ${formatM(roomObj.height)}`
+                    : `${roomObj.room_type} · ${roomObj.wall_style || 'GLASS'} Wall · ${formatM(roomObj.width)} × ${formatM(roomObj.height)}`}
                 </p>
               </div>
               {onToggleLock && (
@@ -554,7 +556,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     >
                       <option value="GLASS">Glass Partition</option>
                       <option value="SOLID">Solid Wall</option>
-                      <option value="OPEN">Open Zone</option>
+                      <option value="OPEN">Invisible Zone (no walls)</option>
                     </select>
                   </div>
                   <div>
@@ -740,7 +742,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-slate-900 truncate">{tableObj.label}</h3>
                 <p className="text-xs text-slate-500">
-                  {roomObj.name} · {tableObj.table_type} · {tableObj.seats.length} seats · {tableObj.rotation}°
+                  {roomObj.name} ·{' '}
+                  {tableObj.table_type === 'SEAT_ONLY'
+                    ? 'Standalone Seat (no desk)'
+                    : tableObj.table_type}{' '}
+                  · {tableObj.seats.length} seats · {tableObj.rotation}°
                 </p>
               </div>
               {onToggleLock && (
@@ -913,6 +919,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 )}
 
+                {tableObj.table_type === 'SEAT_ONLY' ? (
+                  <div className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-2 text-[11px] text-violet-800">
+                    Standalone seat for non-asset employees — no desk surface. Assign staff from the seat inspector.
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -975,6 +986,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <Plus className="w-3 h-3" /> Chair Right
                   </button>
                 </div>
+                )}
 
                 {canEdit && seatsNeedGapControl(tableObj) && chairGapPx != null && (
                   <div className="space-y-1.5 pt-1">
@@ -1754,21 +1766,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                {roomObj.name} → {tableObj.label}
+                {(() => {
+                  const cx = tableObj.x + tableObj.width / 2;
+                  const cy = tableObj.y + tableObj.height / 2;
+                  const zones = layout.rooms
+                    .filter(
+                      (r) =>
+                        r.wall_style === 'OPEN' &&
+                        cx >= r.x &&
+                        cx <= r.x + r.width &&
+                        cy >= r.y &&
+                        cy <= r.y + r.height,
+                    )
+                    .sort((a, b) => a.width * a.height - b.width * b.height);
+                  const zone = zones[0];
+                  const roomLabel = zone?.name || roomObj.name;
+                  return `${roomLabel} → ${tableObj.label}`;
+                })()}
               </p>
             </div>
 
             {seatObj.current_assignment ? (
-              <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2">
-                <div className="text-xs font-semibold text-slate-900">
-                  {seatObj.current_assignment.employee_detail.full_name}
-                </div>
-                <div className="text-[11px] text-slate-600">
-                  {seatObj.current_assignment.employee_detail.designation}
-                  {seatObj.current_assignment.employee_detail.employee_code
-                    ? ` · ${seatObj.current_assignment.employee_detail.employee_code}`
-                    : ''}
-                </div>
+              <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                {(() => {
+                  const d = seatObj.current_assignment!.employee_detail;
+                  const dir = employees.find((e) => e.id === seatObj.current_assignment!.employee);
+                  const emp = { ...d, ...(dir || {}) };
+                  const photo =
+                    emp.profile_photo_url ||
+                    `https://ui-avatars.com/api/?name=${encodeURIComponent(emp.full_name || 'Employee')}&background=4F46E5&color=fff&size=128&bold=true`;
+                  return (
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={photo}
+                        alt={emp.full_name}
+                        className="w-14 h-14 rounded-xl object-cover border border-indigo-200 bg-white shrink-0 shadow-sm"
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-sm font-semibold text-slate-900 truncate">{emp.full_name}</div>
+                        <div className="text-[11px] text-indigo-700 font-medium truncate">
+                          {emp.designation || '—'}
+                        </div>
+                        <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[10px] pt-0.5">
+                          {emp.employee_code && (
+                            <>
+                              <span className="text-slate-500">Code</span>
+                              <span className="text-slate-800 font-mono truncate">{emp.employee_code}</span>
+                            </>
+                          )}
+                          {emp.department_name && (
+                            <>
+                              <span className="text-slate-500">Dept</span>
+                              <span className="text-slate-800 truncate">{emp.department_name}</span>
+                            </>
+                          )}
+                          {emp.branch_name && (
+                            <>
+                              <span className="text-slate-500">Branch</span>
+                              <span className="text-slate-800 truncate">{emp.branch_name}</span>
+                            </>
+                          )}
+                          {emp.email && (
+                            <>
+                              <span className="text-slate-500">Email</span>
+                              <span className="text-slate-800 truncate">{emp.email}</span>
+                            </>
+                          )}
+                          {emp.gender && (
+                            <>
+                              <span className="text-slate-500">Gender</span>
+                              <span className="text-slate-800 truncate">{emp.gender}</span>
+                            </>
+                          )}
+                          {emp.role && (
+                            <>
+                              <span className="text-slate-500">Role</span>
+                              <span className="text-slate-800 truncate">{emp.role.replace(/_/g, ' ')}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {perms.can_manage_seating && (
                   <div className="space-y-2 pt-1">
                     <button
@@ -1873,63 +1955,172 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )
             )}
 
-            {/* Assets at Seat */}
-            <div className="space-y-2 pt-3 border-t border-slate-200">
-              <div className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
-                <Laptop className="w-3.5 h-3.5 text-emerald-600" /> Assets at Seat ({seatObj.assets.length})
-              </div>
-              {seatObj.assets.map((loc) => (
-                <div key={loc.id} className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 truncate">{loc.asset_detail.asset_id}</div>
-                    <div className="text-[10px] text-slate-500 truncate">{loc.asset_detail.name}</div>
+            {/* Assets at seat + assets assigned to the seated employee */}
+            {(() => {
+              const empId = seatObj.current_assignment?.employee ?? null;
+              const seatMappedIds = new Set(seatObj.assets.map((loc) => loc.asset));
+              const employeeAssets = empId
+                ? assets.filter((a) => a.assigned_to === empId && !seatMappedIds.has(a.id))
+                : [];
+              const totalCount = seatObj.assets.length + employeeAssets.length;
+              const alreadyListed = new Set<number>([
+                ...seatMappedIds,
+                ...employeeAssets.map((a) => a.id),
+              ]);
+
+              return (
+                <div className="space-y-2 pt-3 border-t border-slate-200">
+                  <div className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
+                    <Laptop className="w-3.5 h-3.5 text-emerald-600" /> Assigned Assets ({totalCount})
                   </div>
-                  {perms.can_manage_assets && (
+
+                  {totalCount === 0 && (
+                    <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                      No assets mapped to this seat
+                      {empId ? ' or assigned to this employee' : ''}.
+                    </div>
+                  )}
+
+                  {seatObj.assets.map((loc) => {
+                    const d = loc.asset_detail;
+                    const dir = assets.find((a) => a.id === loc.asset);
+                    return (
+                      <button
+                        key={`seat-asset-${loc.id}`}
+                        type="button"
+                        onClick={() => onSelect({ kind: 'asset', id: loc.asset })}
+                        className="w-full text-left p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 hover:border-emerald-300 space-y-1.5 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono font-semibold text-emerald-700 truncate">
+                              {d.asset_id}
+                            </div>
+                            <div className="text-xs font-medium text-slate-900 truncate">{d.name}</div>
+                          </div>
+                          <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            At seat
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px]">
+                          <span className="text-slate-500">Type</span>
+                          <span className="text-slate-800 truncate">{d.segment_name || '—'}</span>
+                          <span className="text-slate-500">Brand / Model</span>
+                          <span className="text-slate-800 truncate">
+                            {[d.brand, d.model_number].filter(Boolean).join(' ') || '—'}
+                          </span>
+                          {(d.serial_number || dir?.serial_number) && (
+                            <>
+                              <span className="text-slate-500">Serial</span>
+                              <span className="font-mono text-slate-800 truncate">
+                                {d.serial_number || dir?.serial_number}
+                              </span>
+                            </>
+                          )}
+                          <span className="text-slate-500">Status</span>
+                          <span className="text-slate-800 font-medium">{d.status}</span>
+                        </div>
+                        {perms.can_manage_assets && (
+                          <div
+                            className="pt-1 border-t border-emerald-200/80 flex justify-end"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                runAction(async () => {
+                                  await officeMapService.unplaceAsset(loc.asset);
+                                })
+                              }
+                              className="text-[10px] text-rose-600 hover:text-rose-700 font-medium cursor-pointer"
+                            >
+                              Unplace
+                            </button>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {employeeAssets.map((a) => (
                     <button
+                      key={`emp-asset-${a.id}`}
                       type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        runAction(async () => {
-                          await officeMapService.unplaceAsset(loc.asset);
-                        })
-                      }
-                      className="text-[10px] text-rose-600 hover:text-rose-700 font-medium cursor-pointer shrink-0"
+                      onClick={() => onSelect({ kind: 'asset', id: a.id })}
+                      className="w-full text-left p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 hover:border-indigo-300 space-y-1.5 cursor-pointer"
                     >
-                      Unplace
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-mono font-semibold text-indigo-700 truncate">
+                            {a.asset_id}
+                          </div>
+                          <div className="text-xs font-medium text-slate-900 truncate">{a.name}</div>
+                        </div>
+                        <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                          Assigned
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px]">
+                        <span className="text-slate-500">Type</span>
+                        <span className="text-slate-800 truncate">{a.segment_name || '—'}</span>
+                        <span className="text-slate-500">Brand / Model</span>
+                        <span className="text-slate-800 truncate">
+                          {[a.brand, a.model_number].filter(Boolean).join(' ') || '—'}
+                        </span>
+                        {a.serial_number && (
+                          <>
+                            <span className="text-slate-500">Serial</span>
+                            <span className="font-mono text-slate-800 truncate">{a.serial_number}</span>
+                          </>
+                        )}
+                        <span className="text-slate-500">Status</span>
+                        <span className="text-slate-800 font-medium">{a.status}</span>
+                        <span className="text-slate-500">Map</span>
+                        <span className={a.mapped_location ? 'text-emerald-700' : 'text-amber-600'}>
+                          {a.mapped_location
+                            ? [a.mapped_location.table_label, a.mapped_location.seat_label]
+                                .filter(Boolean)
+                                .join(' · ') || 'Mapped'
+                            : 'Not placed on map'}
+                        </span>
+                      </div>
                     </button>
+                  ))}
+
+                  {perms.can_manage_assets && (
+                    <div className="flex gap-1.5">
+                      <select
+                        value={selectedAssetId}
+                        onChange={(e) => setSelectedAssetId(e.target.value)}
+                        className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">Place asset at seat...</option>
+                        {assets
+                          .filter((a) => !alreadyListed.has(a.id))
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.asset_id} — {a.name}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!selectedAssetId || busy}
+                        onClick={() =>
+                          runAction(async () => {
+                            await officeMapService.placeAsset(Number(selectedAssetId), 'SEAT', seatObj!.id);
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs text-white cursor-pointer shrink-0"
+                      >
+                        Place
+                      </button>
+                    </div>
                   )}
                 </div>
-              ))}
-
-              {perms.can_manage_assets && (
-                <div className="flex gap-1.5">
-                  <select
-                    value={selectedAssetId}
-                    onChange={(e) => setSelectedAssetId(e.target.value)}
-                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-900"
-                  >
-                    <option value="">Place asset at seat...</option>
-                    {assets.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.asset_id} — {a.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!selectedAssetId || busy}
-                    onClick={() =>
-                      runAction(async () => {
-                        await officeMapService.placeAsset(Number(selectedAssetId), 'SEAT', seatObj!.id);
-                      })
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs text-white cursor-pointer shrink-0"
-                  >
-                    Place
-                  </button>
-                </div>
-              )}
-            </div>
+              );
+            })()}
 
             {canEdit && (
               <div className="pt-2 border-t border-slate-200 space-y-3">

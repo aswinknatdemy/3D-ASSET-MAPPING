@@ -88,6 +88,25 @@ def generate_seats_for_table(
     gap=None,
 ):
     """Create OfficeSeat records, then redistribute each affected side evenly (or by gap)."""
+    # Standalone seats (no desk): one centered chair for non-asset employee seating
+    if table.table_type == 'SEAT_ONLY':
+        count = max(1, int(top_count or 0) + int(bottom_count or 0) + int(left_count or 0) + int(right_count or 0))
+        existing = OfficeSeat.objects.filter(table=table, is_active=True).count()
+        created = []
+        for i in range(count):
+            created.append(OfficeSeat(
+                table=table,
+                seat_label=f"SEAT-{existing + i + 1}" if count > 1 else 'SEAT',
+                side='CUSTOM',
+                rel_x=round(table.width / 2, 1),
+                rel_y=round(table.height / 2, 1),
+                rotation=0,
+                is_active=True,
+            ))
+        if created:
+            OfficeSeat.objects.bulk_create(created)
+        return OfficeSeat.objects.filter(table=table, is_active=True)
+
     seats = []
     idx = start_index
     affected = []

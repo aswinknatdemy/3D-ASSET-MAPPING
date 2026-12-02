@@ -304,10 +304,10 @@ export function App() {
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, []);
 
-  // Prevent browser page zoom (Ctrl+Wheel / trackpad pinch) so zoom stays strictly inside the canvas
+  // Prevent browser page zoom (Ctrl/Meta+Wheel / trackpad pinch) so zoom stays inside the canvas
   useEffect(() => {
     const preventPageZoom = (e: WheelEvent) => {
-      if (e.ctrlKey) {
+      if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
       }
     };
@@ -1061,16 +1061,20 @@ export function App() {
       const x = dropX ?? Math.round(viewCx - itemW / 2 + stagger);
       const y = dropY ?? Math.round(viewCy - itemH / 2 + stagger);
       if (item.kind === 'room') {
-        const clamped = clampGeometryToFloor({ x, y, width: 440, height: 320 }, layout.width, layout.height);
+        const isZone = item.wall_style === 'OPEN';
+        const rw = isZone ? 360 : 440;
+        const rh = isZone ? 280 : 320;
+        const clamped = clampGeometryToFloor({ x, y, width: rw, height: rh }, layout.width, layout.height);
         const created = await officeMapService.createRoom({
           floor: layout.id,
-          name: item.name,
+          name: isZone ? 'Named Zone' : item.name,
           wall_style: item.wall_style,
           room_type: item.room_type,
           x: clamped.x,
           y: clamped.y,
-          width: 440,
-          height: 320,
+          width: rw,
+          height: rh,
+          color: isZone ? '#ffffff' : undefined,
         });
         setLayout((prev) => {
           if (!prev) return prev;
@@ -1083,10 +1087,11 @@ export function App() {
       } else if (item.kind === 'table') {
         const hitX = dropX ?? viewCx;
         const hitY = dropY ?? viewCy;
-        let targetRoom =
-          layout.rooms.find(
-            (r) => hitX >= r.x && hitX <= r.x + r.width && hitY >= r.y && hitY <= r.y + r.height,
-          ) ?? layout.rooms[0];
+        // Prefer the smallest containing room (named zones win over full Open Floor)
+        const containing = layout.rooms
+          .filter((r) => hitX >= r.x && hitX <= r.x + r.width && hitY >= r.y && hitY <= r.y + r.height)
+          .sort((a, b) => a.width * a.height - b.width * b.height);
+        let targetRoom = containing[0] ?? layout.rooms[0];
         if (!targetRoom) {
           const autoRoom = await officeMapService.createRoom({
             floor: layout.id,
@@ -1126,7 +1131,12 @@ export function App() {
             ),
           };
         });
-        setSelected({ kind: 'table', id: created.id });
+        const firstSeat = created.seats?.[0];
+        if (item.table_type === 'SEAT_ONLY' && firstSeat) {
+          setSelected({ kind: 'seat', id: firstSeat.id });
+        } else {
+          setSelected({ kind: 'table', id: created.id });
+        }
       } else if (item.kind === 'prop') {
         let px = x;
         let py = y;
@@ -1404,11 +1414,10 @@ export function App() {
       setHighlightTarget({ roomId: target.roomId, tableId: target.tableId, seatId: target.seatId });
       if (select) setSelected(select);
       else setSelected(null);
-      // Ensure a 3D surface is visible so the fly-to camera can run
-      if (viewDim === '2d') setViewDim('both');
+      // Stay on the current view (2D stays 2D — do not force Both)
       setFocusNonce((n) => n + 1);
     },
-    [activeFloorId, loadWorkspace, viewDim],
+    [activeFloorId, loadWorkspace],
   );
 
   const visibleStackedLayouts = useMemo(
@@ -1429,7 +1438,10 @@ export function App() {
       if (!layout || !user?.permissions.can_manage_seating) return;
       await officeMapService.placeOrSwapEmployee(employeeId, seatId);
       await loadWorkspace(layout.id);
+      // Keep current view (2D mapping stays in 2D); highlight + zoom/blink the seat
       setSelected({ kind: 'seat', id: seatId });
+      setHighlightTarget({ seatId });
+      setFocusNonce((n) => n + 1);
     },
     [layout, loadWorkspace, user?.permissions.can_manage_seating],
   );
@@ -1854,7 +1866,16 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => setShowRightPanel((v) => !v)}
+              onClick={() => {
+                setShowRightPanel((v) => {
+                  const next = !v;
+                  if (!next) {
+                    setSelected(null);
+                    setHighlightTarget(null);
+                  }
+                  return next;
+                });
+              }}
               title="Toggle Inspector panel"
               aria-label="Toggle inspector panel"
               className={`p-1.5 rounded-lg border cursor-pointer ${showRightPanel ? 'bg-indigo-50 border-indigo-200 text-indigo-600' : 'bg-slate-100 border-slate-200 text-slate-600'
@@ -2050,6 +2071,7 @@ export function App() {
                   multiSelected={multiSelected}
                   linkedMap={linkedMap}
                   highlightTarget={highlightTarget}
+                  focusNonce={focusNonce}
                   onSelect={setSelected}
                   onMultiSelectChange={setMultiSelected}
                   onGroupSelected={handleGroupSelected}
@@ -2122,7 +2144,10 @@ export function App() {
               employees={employees}
               assets={assets}
               editMode={editMode}
-              onClose={() => setSelected(null)}
+              onClose={() => {
+                setSelected(null);
+                setHighlightTarget(null);
+              }}
               onSelect={setSelected}
               onRefresh={() => loadWorkspace(layout.id)}
               onUpdateFloorLocal={updateFloorLocal}

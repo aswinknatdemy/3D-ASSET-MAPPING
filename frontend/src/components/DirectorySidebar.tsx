@@ -27,8 +27,12 @@ import {
   Layers,
   Lock,
   Unlock,
+  Armchair,
+  Refrigerator,
+  Droplets,
 } from 'lucide-react';
 import type { EmployeeBrief, AssetDirectoryItem, SelectedEntity, PropType, PropMetadata, OfficeTable, OfficeFloorLayout } from '../types/officeMap';
+import { findZoneOrRoomAt } from '../utils/roomZones';
 
 export type PaletteDragItem =
   | { kind: 'room'; name: string; wall_style: 'GLASS' | 'SOLID' | 'OPEN'; room_type: 'WORK_AREA' | 'MEETING' }
@@ -84,6 +88,13 @@ const PALETTE_GROUPS: Array<{
           subtitle: 'Enclosed dry-wall room',
           icon: <Square className="w-4 h-4 text-slate-700" />,
           payload: { kind: 'room', name: 'Private Office', wall_style: 'SOLID', room_type: 'MEETING' },
+        },
+        {
+          id: 'room-zone',
+          title: 'Invisible Zone',
+          subtitle: 'Free-form named area (no walls)',
+          icon: <Square className="w-4 h-4 text-violet-500" />,
+          payload: { kind: 'room', name: 'Named Zone', wall_style: 'OPEN', room_type: 'WORK_AREA' },
         },
         {
           id: 'prop-glass-wall',
@@ -280,6 +291,21 @@ const PALETTE_GROUPS: Array<{
           icon: <Table2 className="w-4 h-4 text-slate-600" />,
           payload: { kind: 'table', label: 'TABLE', table_type: 'BENCH', top_seats: 0, bottom_seats: 0, width: 100, height: 60 },
         },
+        {
+          id: 'seat-only',
+          title: 'Standalone Seat',
+          subtitle: 'Chair only · for non-asset employees',
+          icon: <Armchair className="w-4 h-4 text-violet-600" />,
+          payload: {
+            kind: 'table',
+            label: 'SEAT',
+            table_type: 'SEAT_ONLY',
+            top_seats: 1,
+            bottom_seats: 0,
+            width: 40,
+            height: 40,
+          },
+        },
       ],
     },
     {
@@ -340,6 +366,20 @@ const PALETTE_GROUPS: Array<{
           subtitle: 'Espresso / coffee station',
           icon: <Coffee className="w-4 h-4 text-amber-800" />,
           payload: { kind: 'prop', prop_type: 'COFFEE_MACHINE', label: 'Coffee Machine', width: 26, height: 24, on_table: true },
+        },
+        {
+          id: 'prop-refrigerator',
+          title: 'Refrigerator',
+          subtitle: 'Office fridge / cooler',
+          icon: <Refrigerator className="w-4 h-4 text-sky-700" />,
+          payload: { kind: 'prop', prop_type: 'REFRIGERATOR', label: 'Refrigerator', width: 48, height: 42, on_table: false },
+        },
+        {
+          id: 'prop-water-filter',
+          title: 'Water Filter',
+          subtitle: 'Floor water dispenser',
+          icon: <Droplets className="w-4 h-4 text-cyan-600" />,
+          payload: { kind: 'prop', prop_type: 'WATER_FILTER', label: 'Water Filter', width: 28, height: 28, on_table: false },
         },
         {
           id: 'prop-ceiling-light',
@@ -671,7 +711,12 @@ export const DirectorySidebar: React.FC<DirectorySidebarProps> = ({
                 e.stopPropagation();
                 e.dataTransfer.setData(
                   'application/office-person',
-                  JSON.stringify({ id: emp.id, full_name: emp.full_name, designation: emp.designation }),
+                  JSON.stringify({
+                    id: emp.id,
+                    full_name: emp.full_name,
+                    designation: emp.designation,
+                    gender: emp.gender,
+                  }),
                 );
                 e.dataTransfer.effectAllowed = 'copy';
                 setCompactDragImage(e, emp.full_name || 'Employee');
@@ -702,7 +747,24 @@ export const DirectorySidebar: React.FC<DirectorySidebarProps> = ({
                 {emp.current_seat ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                     <CheckCircle2 className="w-3 h-3" />
-                    {emp.current_seat.room_name} · {emp.current_seat.table_label} ({emp.current_seat.seat_label})
+                    {(() => {
+                      let roomLabel = emp.current_seat!.room_name;
+                      if (layout) {
+                        for (const r of layout.rooms) {
+                          const t = r.tables.find((tb) => tb.id === emp.current_seat!.table_id);
+                          if (t) {
+                            const zone = findZoneOrRoomAt(
+                              layout.rooms,
+                              t.x + t.width / 2,
+                              t.y + t.height / 2,
+                            );
+                            if (zone) roomLabel = zone.name;
+                            break;
+                          }
+                        }
+                      }
+                      return `${roomLabel} · ${emp.current_seat!.table_label} (${emp.current_seat!.seat_label})`;
+                    })()}
                   </span>
                 ) : (
                   <span className="text-amber-600 font-medium">Not seated</span>
@@ -751,7 +813,27 @@ export const DirectorySidebar: React.FC<DirectorySidebarProps> = ({
                 {asset.mapped_location ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-medium truncate">
                     <MapPin className="w-3 h-3 shrink-0" />
-                    {[asset.mapped_location.room_name, asset.mapped_location.table_label, asset.mapped_location.seat_label]
+                    {[
+                      (() => {
+                        const loc = asset.mapped_location!;
+                        if (layout && loc.table_id) {
+                          for (const r of layout.rooms) {
+                            const t = r.tables.find((tb) => tb.id === loc.table_id);
+                            if (t) {
+                              const zone = findZoneOrRoomAt(
+                                layout.rooms,
+                                t.x + t.width / 2,
+                                t.y + t.height / 2,
+                              );
+                              return zone?.name || loc.room_name;
+                            }
+                          }
+                        }
+                        return loc.room_name;
+                      })(),
+                      asset.mapped_location.table_label,
+                      asset.mapped_location.seat_label,
+                    ]
                       .filter(Boolean)
                       .join(' → ')}
                   </span>

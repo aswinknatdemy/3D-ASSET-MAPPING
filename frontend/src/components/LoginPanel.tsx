@@ -3,6 +3,8 @@ import { MapPin, Lock, User, AlertCircle, ShieldCheck } from 'lucide-react';
 import { officeMapService } from '../services/officeMap.service';
 import type { AuthUser } from '../types/officeMap';
 
+const JSON_FIXTURE_MODE = officeMapService.isJsonFixtureMode;
+
 interface LoginPanelProps {
   onSuccess: (user: AuthUser) => void;
 }
@@ -14,6 +16,9 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({ onSuccess }) => {
   const [loading, setLoading] = useState(false);
 
   const getLoginErrorMessage = (err: unknown) => {
+    if (JSON_FIXTURE_MODE) {
+      return 'Failed to load local JSON fixture from /data/office-map-fixture.json.';
+    }
     const status = (err as { response?: { status?: number } })?.response?.status;
     if (!status) {
       return 'Cannot reach backend server (port 8005). Make sure the Django backend is running.';
@@ -59,9 +64,18 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({ onSuccess }) => {
           </div>
           <div>
             <h1 className="text-lg font-semibold text-slate-900">Office Space &amp; Asset Mapper</h1>
-            <p className="text-xs text-slate-500">Vandmark ERP · Test Module</p>
+            <p className="text-xs text-slate-500">
+              Vandmark ERP · {JSON_FIXTURE_MODE ? 'JSON Fixture Mode' : 'Test Module'}
+            </p>
           </div>
         </div>
+
+        {JSON_FIXTURE_MODE && (
+          <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            Live JSON testing: any login works. Data loads from{' '}
+            <code className="font-mono">public/data/office-map-fixture.json</code>.
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">

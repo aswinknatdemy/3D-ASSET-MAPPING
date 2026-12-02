@@ -12,6 +12,7 @@ import type {
   SelectedEntity,
 } from '../types/officeMap';
 import type { PaletteDragItem } from './DirectorySidebar';
+import { isInvisibleZone, resolveDisplayRoom } from '../utils/roomZones';
 
 export type MultiSelectItem = { kind: 'room' | 'table' | 'prop'; id: number };
 
@@ -35,6 +36,8 @@ interface FloorCanvasProps {
   linkedMap?: Record<string, string>;
   lockedKeys?: Record<string, boolean>;
   highlightTarget: { roomId?: number | null; tableId?: number | null; seatId?: number | null } | null;
+  /** Bumped when search/directory/mapping asks the 2D view to zoom + blink a seat. */
+  focusNonce?: number;
   onSelect: (entity: SelectedEntity) => void;
   onMultiSelectChange?: (items: MultiSelectItem[]) => void;
   onGroupSelected?: () => void;
@@ -138,6 +141,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
   linkedMap = {},
   lockedKeys = {},
   highlightTarget,
+  focusNonce = 0,
   onSelect,
   onMultiSelectChange,
   onGroupSelected,
@@ -186,6 +190,9 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     curY: number;
     active: boolean;
   } | null>(null);
+
+  /** 0..1 pulse for focused/selected chair blink in 2D */
+  const [seatBlink, setSeatBlink] = useState(0);
 
   const findClosestSeat = (fx: number, fy: number, maxDist = 42) => {
     let bestId: number | null = null;
@@ -243,11 +250,118 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     }
   }, [camKey, zoom, pan, onViewportCenterChange]);
 
+  // Blink focused / selected seats (and asset-mapped chairs)
+  useEffect(() => {
+    const focusSeatId =
+      highlightTarget?.seatId ?? (selected?.kind === 'seat' ? selected.id : null);
+    let focusAssetSeat: number | null = null;
+    if (selected?.kind === 'asset') {
+      outer: for (const room of layout.rooms) {
+        for (const table of room.tables) {
+          for (const seat of table.seats) {
+            if (seat.assets.some((a) => a.asset === selected.id)) {
+              focusAssetSeat = seat.id;
+              break outer;
+            }
+            if (
+              seat.current_assignment &&
+              assets.some(
+                (a) => a.id === selected.id && a.assigned_to === seat.current_assignment!.employee,
+              )
+            ) {
+              focusAssetSeat = seat.id;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    const activeId = focusSeatId ?? focusAssetSeat;
+    if (!activeId) {
+      setSeatBlink(0);
+      return;
+    }
+    let raf = 0;
+    const tick = (now: number) => {
+      setSeatBlink((Math.sin(now * 0.009) + 1) / 2);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [highlightTarget?.seatId, selected, layout.rooms, assets]);
+
+  // Zoom + pan 2D map to the focused seat / table / room
+  useEffect(() => {
+    if (!focusNonce || !containerRef.current) return;
+    const seatId =
+      highlightTarget?.seatId ?? (selected?.kind === 'seat' ? selected.id : null);
+    const tableId =
+      highlightTarget?.tableId ?? (selected?.kind === 'table' ? selected.id : null);
+    const roomId =
+      highlightTarget?.roomId ?? (selected?.kind === 'room' ? selected.id : null);
+
+    let worldX: number | null = null;
+    let worldY: number | null = null;
+
+    if (seatId) {
+      outer: for (const room of layout.rooms) {
+        for (const table of room.tables) {
+          const seat = table.seats.find((s) => s.id === seatId);
+          if (!seat) continue;
+          const cx = table.width / 2;
+          const cy = table.height / 2;
+          const rad = (table.rotation * Math.PI) / 180;
+          const cosR = Math.cos(rad);
+          const sinR = Math.sin(rad);
+          const dx = seat.rel_x - cx;
+          const dy = seat.rel_y - cy;
+          worldX = table.x + cx + dx * cosR - dy * sinR;
+          worldY = table.y + cy + dx * sinR + dy * cosR;
+          break outer;
+        }
+      }
+    } else if (tableId) {
+      for (const room of layout.rooms) {
+        const table = room.tables.find((t) => t.id === tableId);
+        if (table) {
+          worldX = table.x + table.width / 2;
+          worldY = table.y + table.height / 2;
+          break;
+        }
+      }
+    } else if (roomId) {
+      const room = layout.rooms.find((r) => r.id === roomId);
+      if (room) {
+        worldX = room.x + room.width / 2;
+        worldY = room.y + room.height / 2;
+      }
+    }
+
+    if (worldX == null || worldY == null) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const nextZoom = Math.min(1.75, Math.max(zoom, 1.2));
+    setZoom(nextZoom);
+    setPan({
+      x: rect.width / 2 - worldX * nextZoom,
+      y: rect.height / 2 - worldY * nextZoom,
+    });
+  }, [focusNonce, layout.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   type DragState =
     | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
     | { kind: 'floor-resize'; startX: number; startY: number; origW: number; origH: number }
     | { kind: 'room-move'; id: number; startX: number; startY: number; origX: number; origY: number }
-    | { kind: 'room-resize'; id: number; startX: number; startY: number; origW: number; origH: number }
+    | {
+        kind: 'room-resize';
+        id: number;
+        startX: number;
+        startY: number;
+        origX: number;
+        origY: number;
+        origW: number;
+        origH: number;
+        edge: 'right' | 'left' | 'bottom' | 'top' | 'corner';
+      }
     | { kind: 'table-move'; id: number; startX: number; startY: number; origX: number; origY: number }
     | { kind: 'table-resize'; id: number; startX: number; startY: number; origX: number; origY: number; origW: number; origH: number; rot: number; edge: 'right' | 'left' | 'bottom' | 'top' | 'corner' }
     | { kind: 'table-rotate'; id: number; cx: number; cy: number }
@@ -559,21 +673,40 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    el.style.touchAction = 'none';
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const isPinch = e.ctrlKey || e.metaKey;
-      const isDiscreteMouseWheel =
-        !isPinch &&
-        e.deltaX === 0 &&
-        e.deltaMode === 0 &&
-        Math.abs(e.deltaY) >= 100 &&
-        Math.abs(e.deltaY) % 100 === 0;
+      e.stopPropagation();
 
-      if (isPinch || isDiscreteMouseWheel) {
+      let dx = e.deltaX;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) {
+        dx *= 16;
+        dy *= 16;
+      } else if (e.deltaMode === 2) {
+        dx *= el.clientHeight;
+        dy *= el.clientHeight;
+      }
+
+      const isPinch = e.ctrlKey || e.metaKey;
+      // Mouse wheel notches → zoom; trackpad 2-finger scroll → pan; pinch → zoom
+      const isMouseWheelZoom =
+        !isPinch &&
+        Math.abs(dx) < 1 &&
+        e.deltaMode === 0 &&
+        Math.abs(dy) >= 40 &&
+        Math.abs(dy) % 10 === 0;
+
+      if (isPinch || isMouseWheelZoom) {
         const rect = el.getBoundingClientRect();
         const curZoom = zoomRef.current;
         const curPan = panRef.current;
-        const factor = isPinch ? Math.exp(-e.deltaY * 0.008) : e.deltaY < 0 ? 1.1 : 1 / 1.1;
+        // Trackpad pinch deltas are small; higher gain keeps 2-finger zoom responsive.
+        const factor = isPinch
+          ? Math.exp(-dy * 0.055)
+          : dy < 0
+            ? 1.1
+            : 1 / 1.1;
         const nextZoom = Math.min(3.0, Math.max(0.1, Number((curZoom * factor).toFixed(3))));
         if (nextZoom === curZoom) return;
         const mx = e.clientX - rect.left;
@@ -581,18 +714,19 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
         const worldX = (mx - curPan.x) / curZoom;
         const worldY = (my - curPan.y) / curZoom;
         const nextPan = {
-          x: Math.round(mx - worldX * nextZoom),
-          y: Math.round(my - worldY * nextZoom),
+          x: mx - worldX * nextZoom,
+          y: my - worldY * nextZoom,
         };
         zoomRef.current = nextZoom;
         panRef.current = nextPan;
         setZoom(nextZoom);
         setPan(nextPan);
       } else {
+        // Two-finger trackpad drag pans the floor plan
         const curPan = panRef.current;
         const nextPan = {
-          x: Math.round(curPan.x - e.deltaX),
-          y: Math.round(curPan.y - e.deltaY),
+          x: curPan.x - dx,
+          y: curPan.y - dy,
         };
         panRef.current = nextPan;
         setPan(nextPan);
@@ -723,13 +857,33 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
         onUpdateRoom(drag.id, rm ? clampToFloor(sx, sy, rm.width, rm.height, 0) : { x: Math.max(0, sx), y: Math.max(0, sy) });
       }
     } else if (drag.kind === 'room-resize') {
-      const rm = layout.rooms.find((r) => r.id === drag.id);
-      const maxW = rm ? Math.max(180, layout.width - rm.x) : layout.width;
-      const maxH = rm ? Math.max(140, layout.height - rm.y) : layout.height;
-      onUpdateRoom(drag.id, {
-        width: Math.min(maxW, Math.max(180, snap(drag.origW + dx, shiftKey))),
-        height: Math.min(maxH, Math.max(140, snap(drag.origH + dy, shiftKey))),
-      });
+      const minW = 120;
+      const minH = 100;
+      let nextX = drag.origX;
+      let nextY = drag.origY;
+      let nextW = drag.origW;
+      let nextH = drag.origH;
+      if (drag.edge === 'right' || drag.edge === 'corner') {
+        nextW = Math.max(minW, snap(drag.origW + dx, shiftKey));
+      }
+      if (drag.edge === 'bottom' || drag.edge === 'corner') {
+        nextH = Math.max(minH, snap(drag.origH + dy, shiftKey));
+      }
+      if (drag.edge === 'left') {
+        const w = Math.max(minW, snap(drag.origW - dx, shiftKey));
+        nextX = drag.origX + (drag.origW - w);
+        nextW = w;
+      }
+      if (drag.edge === 'top') {
+        const h = Math.max(minH, snap(drag.origH - dy, shiftKey));
+        nextY = drag.origY + (drag.origH - h);
+        nextH = h;
+      }
+      nextX = Math.max(0, Math.min(nextX, layout.width - minW));
+      nextY = Math.max(0, Math.min(nextY, layout.height - minH));
+      nextW = Math.min(nextW, layout.width - nextX);
+      nextH = Math.min(nextH, layout.height - nextY);
+      onUpdateRoom(drag.id, { x: nextX, y: nextY, width: nextW, height: nextH });
     } else if (drag.kind === 'table-move') {
       const tb = layout.rooms.flatMap((r) => r.tables).find((t) => t.id === drag.id);
       const clampedRaw = tb ? clampToFloor(drag.origX + dx, drag.origY + dy, tb.width, tb.height, tb.rotation ?? 0) : { x: Math.max(0, Math.round(drag.origX + dx)), y: Math.max(0, Math.round(drag.origY + dy)) };
@@ -1020,8 +1174,12 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
   };
 
   const allTables: OfficeTable[] = [];
+  const parentRoomByTableId = new Map<number, OfficeRoom>();
   layout.rooms.forEach((room) => {
-    room.tables.forEach((t) => allTables.push(t));
+    room.tables.forEach((t) => {
+      allTables.push(t);
+      parentRoomByTableId.set(t.id, room);
+    });
   });
 
   // Detect nearby unlinked objects (within 18px / 0.36m) for quick zero-gap linking
@@ -1414,9 +1572,11 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
             </>
           )}
 
-          {/* Rooms with Architectural Walls & Door Swings */}
+          {/* Rooms with Architectural Walls & Door Swings (solid rooms first; zones painted after so empty floor stays hittable) */}
           {layers.rooms &&
-            layout.rooms.map((room) => {
+            [...layout.rooms]
+              .sort((a, b) => Number(isInvisibleZone(a)) - Number(isInvisibleZone(b)))
+              .map((room) => {
               const isSelected =
                 (selected?.kind === 'room' && selected.id === room.id) ||
                 multiSelected.some((m) => m.kind === 'room' && m.id === room.id);
@@ -1424,84 +1584,122 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
               const doorX = room.x + 28;
               const doorY = room.y + room.height;
 
+              const zone = isInvisibleZone(room);
+              const startRoomResize = (
+                e: React.PointerEvent,
+                edge: 'right' | 'left' | 'bottom' | 'top' | 'corner',
+              ) => {
+                e.stopPropagation();
+                setDrag({
+                  kind: 'room-resize',
+                  id: room.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: room.x,
+                  origY: room.y,
+                  origW: room.width,
+                  origH: room.height,
+                  edge,
+                });
+              };
+
               return (
                 <g
                   key={room.id}
                   data-testid={`room-${room.id}`}
-                  onPointerDown={(e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
-                  className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                  onPointerDown={zone ? undefined : (e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
+                  pointerEvents={zone ? 'none' : undefined}
+                  className={zone ? undefined : editMode ? 'cursor-move' : 'cursor-pointer'}
                 >
-                  {/* Room Floor Slab */}
+                  {/* Room Floor Slab — invisible zones stay transparent (interaction is on the overlay layer) */}
                   <rect
                     x={room.x}
                     y={room.y}
                     width={room.width}
                     height={room.height}
-                    rx={0}
+                    rx={zone ? 4 : 0}
                     fill={
-                      room.color && !['#1e293b', '#0f172a', '#1e1b4b', '#172554'].includes(room.color.toLowerCase())
-                        ? room.color
-                        : getRoomFill(room.room_type)
+                      zone
+                        ? isSelected || isHighlighted
+                          ? 'rgba(139, 92, 246, 0.06)'
+                          : editMode
+                            ? 'rgba(148, 163, 184, 0.03)'
+                            : 'rgba(0,0,0,0.001)'
+                        : room.color && !['#1e293b', '#0f172a', '#1e1b4b', '#172554'].includes(room.color.toLowerCase())
+                          ? room.color
+                          : getRoomFill(room.room_type)
                     }
-                    filter="url(#room-shadow)"
+                    filter={zone ? undefined : 'url(#room-shadow)'}
                     stroke={
-                      isSelected
-                        ? '#2563eb'
-                        : isHighlighted
-                          ? '#d97706'
-                          : room.wall_style === 'GLASS'
-                            ? '#0284c7'
-                            : room.wall_style === 'OPEN'
-                              ? '#94a3b8'
+                      zone
+                        ? 'none'
+                        : isSelected
+                          ? '#2563eb'
+                          : isHighlighted
+                            ? '#d97706'
+                            : room.wall_style === 'GLASS'
+                              ? '#0284c7'
                               : '#334155'
                     }
-                    strokeDasharray={room.wall_style === 'OPEN' ? '6 4' : undefined}
-                    strokeWidth={isSelected || isHighlighted ? 3.5 : room.wall_style === 'OPEN' ? 1.5 : 3}
+                    strokeWidth={zone ? 0 : isSelected || isHighlighted ? 2.5 : 3}
                   />
 
-                  {/* Subtle Inner Wall Trim */}
-                  <rect
-                    x={room.x + 4}
-                    y={room.y + 4}
-                    width={Math.max(0, room.width - 8)}
-                    height={Math.max(0, room.height - 8)}
-                    rx={4}
-                    fill="none"
-                    stroke="#e2e8f0"
-                    strokeWidth={1}
-                  />
+                  {!zone && (
+                    <>
+                      {/* Subtle Inner Wall Trim */}
+                      <rect
+                        x={room.x + 4}
+                        y={room.y + 4}
+                        width={Math.max(0, room.width - 8)}
+                        height={Math.max(0, room.height - 8)}
+                        rx={4}
+                        fill="none"
+                        stroke="#e2e8f0"
+                        strokeWidth={1}
+                      />
 
-                  {/* Architectural Door Swing */}
-                  <g pointerEvents="none">
-                    <line x1={doorX} y1={doorY} x2={doorX + 34} y2={doorY} stroke={getRoomFill(room.room_type)} strokeWidth={5} />
-                    <line x1={doorX} y1={doorY} x2={doorX} y2={doorY - 32} stroke="#475569" strokeWidth={2} />
-                    <path
-                      d={`M ${doorX} ${doorY - 32} A 32 32 0 0 1 ${doorX + 32} ${doorY}`}
-                      fill="none"
-                      stroke="#94a3b8"
-                      strokeWidth={1}
-                      strokeDasharray="3 2"
-                    />
-                  </g>
+                      {/* Architectural Door Swing */}
+                      <g pointerEvents="none">
+                        <line x1={doorX} y1={doorY} x2={doorX + 34} y2={doorY} stroke={getRoomFill(room.room_type)} strokeWidth={5} />
+                        <line x1={doorX} y1={doorY} x2={doorX} y2={doorY - 32} stroke="#475569" strokeWidth={2} />
+                        <path
+                          d={`M ${doorX} ${doorY - 32} A 32 32 0 0 1 ${doorX + 32} ${doorY}`}
+                          fill="none"
+                          stroke="#94a3b8"
+                          strokeWidth={1}
+                          strokeDasharray="3 2"
+                        />
+                      </g>
 
-                  {/* Decorative Corner Office Plant */}
-                  <g transform={`translate(${room.x + room.width - 22}, ${room.y + room.height - 22})`} pointerEvents="none">
-                    <circle cx={0} cy={0} r={9} fill="#bbf7d0" stroke="#16a34a" strokeWidth={1.2} />
-                    <circle cx={-3} cy={-2} r={4} fill="#4ade80" />
-                    <circle cx={3} cy={2} r={3.5} fill="#22c55e" />
-                    <circle cx={0} cy={0} r={2} fill="#15803d" />
-                  </g>
+                      {/* Decorative Corner Office Plant */}
+                      <g transform={`translate(${room.x + room.width - 22}, ${room.y + room.height - 22})`} pointerEvents="none">
+                        <circle cx={0} cy={0} r={9} fill="#bbf7d0" stroke="#16a34a" strokeWidth={1.2} />
+                        <circle cx={-3} cy={-2} r={4} fill="#4ade80" />
+                        <circle cx={3} cy={2} r={3.5} fill="#22c55e" />
+                        <circle cx={0} cy={0} r={2} fill="#15803d" />
+                      </g>
+                    </>
+                  )}
 
-                  {/* Room Label Badge */}
-                  <g transform={`translate(${room.x + 12}, ${room.y + 12})`} pointerEvents="none">
-                    <rect width={Math.min(room.width - 30, 210)} height={34} rx={6} fill="#f1f5f9" stroke="#e2e8f0" strokeWidth={1} />
-                    <text x={10} y={15} fill="#0f172a" fontSize={12} fontWeight={700}>
-                      {room.name}
-                    </text>
-                    <text x={10} y={28} fill="#64748b" fontSize={9.5} fontWeight={500}>
-                      {room.room_type.replace('_', ' ')} · {room.tables.length} desks
-                    </text>
-                  </g>
+                  {/* Room label (zones use the top overlay label so it stays grabbable) */}
+                  {!zone && (
+                    <g transform={`translate(${room.x + 12}, ${room.y + 12})`} pointerEvents="none">
+                      <rect
+                        width={Math.min(room.width - 24, 210)}
+                        height={34}
+                        rx={6}
+                        fill="#f1f5f9"
+                        stroke="#e2e8f0"
+                        strokeWidth={1}
+                      />
+                      <text x={10} y={15} fill="#0f172a" fontSize={12} fontWeight={700}>
+                        {room.name}
+                      </text>
+                      <text x={10} y={28} fill="#64748b" fontSize={9.5} fontWeight={500}>
+                        {room.room_type.replace('_', ' ')} · {room.tables.length} desks
+                      </text>
+                    </g>
+                  )}
 
                   {/* Room-level Assets */}
                   {layers.assets && room.assets.length > 0 && (
@@ -1539,32 +1737,77 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                     </g>
                   )}
 
-                  {/* Room Resize Handle */}
-                  {editMode && !lockedKeys[`room:${room.id}`] && (
-                    <rect
-                      x={room.x + room.width - 12}
-                      y={room.y + room.height - 12}
-                      width={12}
-                      height={12}
-                      rx={2}
-                      fill="#2563eb"
-                      className="cursor-nwse-resize"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        setDrag({
-                          kind: 'room-resize',
-                          id: room.id,
-                          startX: e.clientX,
-                          startY: e.clientY,
-                          origW: room.width,
-                          origH: room.height,
-                        });
-                      }}
-                    />
+                  {/* Free-form resize handles (zones use the top overlay so handles stay above furniture) */}
+                  {editMode && !zone && !lockedKeys[`room:${room.id}`] && (
+                    <g>
+                      <rect
+                        x={room.x + room.width - 8}
+                        y={room.y + 10}
+                        width={8}
+                        height={Math.max(20, room.height - 20)}
+                        fill="rgba(0,0,0,0.01)"
+                        className="cursor-ew-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'right')}
+                      />
+                      <rect
+                        x={room.x}
+                        y={room.y + 10}
+                        width={8}
+                        height={Math.max(20, room.height - 20)}
+                        fill="rgba(0,0,0,0.01)"
+                        className="cursor-ew-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'left')}
+                      />
+                      <rect
+                        x={room.x + 10}
+                        y={room.y + room.height - 8}
+                        width={Math.max(20, room.width - 20)}
+                        height={8}
+                        fill="rgba(0,0,0,0.01)"
+                        className="cursor-ns-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'bottom')}
+                      />
+                      <rect
+                        x={room.x + 10}
+                        y={room.y}
+                        width={Math.max(20, room.width - 20)}
+                        height={8}
+                        fill="rgba(0,0,0,0.01)"
+                        className="cursor-ns-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'top')}
+                      />
+                      <rect
+                        x={room.x + room.width - 12}
+                        y={room.y + room.height - 12}
+                        width={12}
+                        height={12}
+                        rx={2}
+                        fill="#2563eb"
+                        className="cursor-nwse-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'corner')}
+                      />
+                    </g>
                   )}
                 </g>
               );
             })}
+
+          {/* Zone body hit targets — above solid rooms, under desks/walls so empty floor stays selectable */}
+          {layers.rooms &&
+            layout.rooms.filter(isInvisibleZone).map((room) => (
+              <rect
+                key={`zone-body-${room.id}`}
+                x={room.x}
+                y={room.y}
+                width={room.width}
+                height={room.height}
+                rx={4}
+                fill="rgba(124,58,237,0.01)"
+                stroke="none"
+                className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                onPointerDown={(e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
+              />
+            ))}
 
           {/* Realistic Desks, Monitors/Laptops & Ergonomic Chairs */}
           {layers.tables &&
@@ -1577,6 +1820,11 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                   multiSelected.some((m) => m.kind === 'table' && m.id === table.id);
                 const isTableHighlighted = highlightTarget?.tableId === table.id;
                 const isRound = table.table_type === 'ROUND';
+                const isSeatOnly = table.table_type === 'SEAT_ONLY';
+                const parentRoom = parentRoomByTableId.get(table.id);
+                const displayRoom = parentRoom
+                  ? resolveDisplayRoom(layout.rooms, table, parentRoom)
+                  : null;
 
                 return (
                   <g
@@ -1584,7 +1832,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                     transform={`translate(${table.x}, ${table.y}) rotate(${table.rotation}, ${table.width / 2}, ${table.height / 2})`}
                   >
                     {/* Group highlight halo */}
-                    {table.group && (
+                    {table.group && !isSeatOnly && (
                       <rect
                         x={-8}
                         y={-8}
@@ -1598,7 +1846,26 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       />
                     )}
 
+                    {/* Invisible hit target for standalone seats (no desk surface) */}
+                    {isSeatOnly && (
+                      <rect
+                        data-testid={`table-${table.id}`}
+                        x={0}
+                        y={0}
+                        width={table.width}
+                        height={table.height}
+                        fill="rgba(0,0,0,0.01)"
+                        stroke={isTableSelected ? '#7c3aed' : isTableHighlighted ? '#d97706' : 'none'}
+                        strokeWidth={isTableSelected || isTableHighlighted ? 1.5 : 0}
+                        strokeDasharray={isTableSelected || isTableHighlighted ? '4 3' : undefined}
+                        rx={8}
+                        onPointerDown={(e) => handleSelectablePointerDown(e, 'table', table.id, table.x, table.y)}
+                        className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                      />
+                    )}
+
                     {/* Desk Surface */}
+                    {!isSeatOnly && (
                     <g
                       data-testid={`table-${table.id}`}
                       filter="url(#furniture-shadow)"
@@ -1724,6 +1991,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                           </g>
                         ))}
                     </g>
+                    )}
 
                     {/* Canva-style Table Resize & Rotation Handles */}
                     {editMode && isTableSelected && !lockedKeys[`table:${table.id}`] && (
@@ -1869,23 +2137,45 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                         const hasIssue = seat.assets.some((a) => a.asset_detail.status === 'MAINTENANCE');
                         const isSeatSelected = selected?.kind === 'seat' && selected.id === seat.id;
                         const isSeatHighlighted = highlightTarget?.seatId === seat.id;
+                        const isAssetOnSeat =
+                          selected?.kind === 'asset' &&
+                          (seat.assets.some((a) => a.asset === selected.id) ||
+                            (seat.current_assignment != null &&
+                              assets.some(
+                                (a) =>
+                                  a.id === selected.id &&
+                                  a.assigned_to === seat.current_assignment!.employee,
+                              )));
+                        const isFocusChair = isSeatSelected || isSeatHighlighted || isAssetOnSeat;
 
-                        const cushionFill =
+                        const baseCushion =
                           seat.color && seat.color.toLowerCase() !== '#1e293b'
                             ? seat.color
                             : occupied
                               ? '#4f46e5'
                               : '#e2e8f0';
-                        const backrestFill = occupied ? '#312e81' : '#94a3b8';
-                        const strokeColor = isSeatSelected
-                          ? '#2563eb'
-                          : isSeatHighlighted
+                        // Blink between indigo and amber when focused/mapped
+                        const cushionFill = isFocusChair
+                          ? seatBlink > 0.5
+                            ? '#f59e0b'
+                            : '#4f46e5'
+                          : baseCushion;
+                        const backrestFill = isFocusChair
+                          ? seatBlink > 0.5
+                            ? '#b45309'
+                            : '#312e81'
+                          : occupied
+                            ? '#312e81'
+                            : '#94a3b8';
+                        const strokeColor = isFocusChair
+                          ? seatBlink > 0.5
                             ? '#d97706'
-                            : hasIssue
-                              ? '#ef4444'
-                              : occupied
-                                ? '#3730a3'
-                                : '#64748b';
+                            : '#2563eb'
+                          : hasIssue
+                            ? '#ef4444'
+                            : occupied
+                              ? '#3730a3'
+                              : '#64748b';
 
                         // Position desk equipment (Monitor / Laptop) on the desk edge in front of the chair
                         const equipY =
@@ -1924,8 +2214,8 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
 
                         return (
                           <React.Fragment key={seat.id}>
-                            {/* Top-down Workstation Equipment on Desk (by exact asset category) */}
-                            {layers.assets && combinedAssets.length > 0 && (
+                            {/* Top-down Workstation Equipment on Desk (by exact asset category) — skip for standalone seats */}
+                            {!isSeatOnly && layers.assets && combinedAssets.length > 0 && (
                               <g transform={`translate(${equipX}, ${equipY}) rotate(${seat.rotation})`}>
                                 {combinedAssets.slice(0, 6).map((assetItem, aIdx) => {
                                   const cat = (assetItem.segment_name || '').toUpperCase();
@@ -2024,6 +2314,12 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                               transform={`translate(${seat.rel_x}, ${seat.rel_y})`}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
+                                // Standalone seats: drag moves the seat marker; click still selects the seat
+                                if (isSeatOnly && editMode) {
+                                  handleSelectablePointerDown(e, 'table', table.id, table.x, table.y);
+                                  onSelect({ kind: 'seat', id: seat.id });
+                                  return;
+                                }
                                 onSelect({ kind: 'seat', id: seat.id });
                                 if (!editMode && onDropEmployeeToSeat && seat.current_assignment && containerRef.current) {
                                   const rect = containerRef.current.getBoundingClientRect();
@@ -2039,7 +2335,13 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                                   });
                                 }
                               }}
-                              className={!editMode && onDropEmployeeToSeat && seat.current_assignment ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}
+                              className={
+                                isSeatOnly && editMode
+                                  ? 'cursor-move'
+                                  : !editMode && onDropEmployeeToSeat && seat.current_assignment
+                                    ? 'cursor-grab active:cursor-grabbing'
+                                    : 'cursor-pointer'
+                              }
                             >
                               <g transform={`rotate(${seat.rotation})`} filter="url(#furniture-shadow)">
                                 {/* Armrests */}
@@ -2054,7 +2356,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                                   rx={7}
                                   fill={cushionFill}
                                   stroke={strokeColor}
-                                  strokeWidth={isSeatSelected || isSeatHighlighted ? 2.5 : 1.5}
+                                  strokeWidth={isFocusChair ? 2.8 : 1.5}
                                 />
                                 {/* Curved Backrest */}
                                 <rect
@@ -2108,6 +2410,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                               )}
 
                               <title>
+                                {displayRoom ? `${displayRoom.name} · ` : ''}
                                 {seat.seat_label}
                                 {seat.current_assignment ? ` — ${seat.current_assignment.employee_detail.full_name}` : ' (Vacant)'}
                                 {seat.assets.length ? ` · ${seat.assets.length} asset(s)` : ''}
@@ -2265,6 +2568,80 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       strokeWidth={isPropSel ? 2.5 : 1.5}
                     />
                     <circle cx={prop.width / 2} cy={prop.height / 2} r={5} fill="#78350f" />
+                  </g>
+                ) : prop.prop_type === 'REFRIGERATOR' ? (
+                  <g>
+                    <rect
+                      width={prop.width}
+                      height={prop.height}
+                      rx={3}
+                      fill="#e2e8f0"
+                      stroke={isPropSel ? '#2563eb' : '#64748b'}
+                      strokeWidth={isPropSel ? 2.5 : 1.5}
+                    />
+                    <rect
+                      x={3}
+                      y={3}
+                      width={prop.width - 6}
+                      height={prop.height * 0.55}
+                      rx={2}
+                      fill="#f8fafc"
+                      stroke="#94a3b8"
+                      strokeWidth={0.8}
+                    />
+                    <rect
+                      x={3}
+                      y={prop.height * 0.55 + 5}
+                      width={prop.width - 6}
+                      height={Math.max(8, prop.height * 0.32)}
+                      rx={2}
+                      fill="#cbd5e1"
+                      stroke="#64748b"
+                      strokeWidth={0.8}
+                    />
+                    <rect
+                      x={prop.width - 9}
+                      y={prop.height * 0.22}
+                      width={4}
+                      height={10}
+                      rx={1}
+                      fill="#334155"
+                    />
+                    <text x={prop.width / 2} y={prop.height - 4} textAnchor="middle" fill="#334155" fontSize={6.5} fontWeight={700}>
+                      FRIDGE
+                    </text>
+                  </g>
+                ) : prop.prop_type === 'WATER_FILTER' ? (
+                  <g>
+                    <rect
+                      width={prop.width}
+                      height={prop.height}
+                      rx={4}
+                      fill="#ecfeff"
+                      stroke={isPropSel ? '#2563eb' : '#0891b2'}
+                      strokeWidth={isPropSel ? 2.5 : 1.5}
+                    />
+                    <ellipse
+                      cx={prop.width / 2}
+                      cy={prop.height * 0.38}
+                      rx={Math.max(5, prop.width * 0.28)}
+                      ry={Math.max(4, prop.height * 0.22)}
+                      fill="#67e8f9"
+                      stroke="#0e7490"
+                      strokeWidth={1}
+                    />
+                    <rect
+                      x={prop.width / 2 - 3}
+                      y={prop.height * 0.55}
+                      width={6}
+                      height={Math.max(6, prop.height * 0.28)}
+                      rx={1.5}
+                      fill="#164e63"
+                    />
+                    <circle cx={prop.width / 2} cy={prop.height * 0.38} r={2.2} fill="#ffffff" opacity={0.7} />
+                    <text x={prop.width / 2} y={prop.height - 3} textAnchor="middle" fill="#0e7490" fontSize={6} fontWeight={700}>
+                      H2O
+                    </text>
                   </g>
                 ) : prop.prop_type === 'WALL_TEXT' ? (
                   <g>
@@ -2686,6 +3063,134 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
               </g>
             );
           })}
+
+          {/* Invisible zones sit above furniture so border/label/handles stay clickable & movable */}
+          {layers.rooms &&
+            layout.rooms.filter(isInvisibleZone).map((room) => {
+              const isSelected =
+                (selected?.kind === 'room' && selected.id === room.id) ||
+                multiSelected.some((m) => m.kind === 'room' && m.id === room.id);
+              const isHighlighted = highlightTarget?.roomId === room.id;
+              const labelW = Math.min(room.width - 24, 180);
+              const startRoomResize = (
+                e: React.PointerEvent,
+                edge: 'right' | 'left' | 'bottom' | 'top' | 'corner',
+              ) => {
+                e.stopPropagation();
+                setDrag({
+                  kind: 'room-resize',
+                  id: room.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: room.x,
+                  origY: room.y,
+                  origW: room.width,
+                  origH: room.height,
+                  edge,
+                });
+              };
+              return (
+                <g key={`zone-hit-${room.id}`} data-testid={`zone-hit-${room.id}`}>
+                  {/* Wide border hit — selects/moves zone without blocking desks inside */}
+                  <rect
+                    x={room.x}
+                    y={room.y}
+                    width={room.width}
+                    height={room.height}
+                    rx={4}
+                    fill="none"
+                    stroke={isSelected ? '#7c3aed' : isHighlighted ? '#d97706' : editMode ? '#a78bfa' : '#cbd5e1'}
+                    strokeDasharray="8 5"
+                    strokeWidth={isSelected || isHighlighted ? 2.5 : editMode ? 1.5 : 1}
+                    pointerEvents="stroke"
+                    className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                    onPointerDown={(e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
+                  />
+                  {/* Extra invisible stroke for easier grabbing */}
+                  <rect
+                    x={room.x}
+                    y={room.y}
+                    width={room.width}
+                    height={room.height}
+                    rx={4}
+                    fill="none"
+                    stroke="rgba(0,0,0,0.01)"
+                    strokeWidth={14}
+                    pointerEvents="stroke"
+                    className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                    onPointerDown={(e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
+                  />
+                  {/* Name badge = primary drag handle */}
+                  <g
+                    transform={`translate(${room.x + 12}, ${room.y + 12})`}
+                    className={editMode ? 'cursor-move' : 'cursor-pointer'}
+                    onPointerDown={(e) => handleSelectablePointerDown(e, 'room', room.id, room.x, room.y)}
+                  >
+                    <rect
+                      width={Math.max(40, labelW)}
+                      height={26}
+                      rx={6}
+                      fill="rgba(255,255,255,0.96)"
+                      stroke={isSelected ? '#7c3aed' : '#ddd6fe'}
+                      strokeWidth={isSelected ? 1.5 : 1}
+                    />
+                    <text x={10} y={17} fill="#5b21b6" fontSize={12} fontWeight={700}>
+                      {room.name}
+                    </text>
+                  </g>
+                  {editMode && !lockedKeys[`room:${room.id}`] && (
+                    <g>
+                      <rect
+                        x={room.x + room.width - 10}
+                        y={room.y + 10}
+                        width={10}
+                        height={Math.max(20, room.height - 20)}
+                        fill="rgba(124,58,237,0.01)"
+                        className="cursor-ew-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'right')}
+                      />
+                      <rect
+                        x={room.x}
+                        y={room.y + 10}
+                        width={10}
+                        height={Math.max(20, room.height - 20)}
+                        fill="rgba(124,58,237,0.01)"
+                        className="cursor-ew-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'left')}
+                      />
+                      <rect
+                        x={room.x + 10}
+                        y={room.y + room.height - 10}
+                        width={Math.max(20, room.width - 20)}
+                        height={10}
+                        fill="rgba(124,58,237,0.01)"
+                        className="cursor-ns-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'bottom')}
+                      />
+                      <rect
+                        x={room.x + 10}
+                        y={room.y}
+                        width={Math.max(20, room.width - 20)}
+                        height={10}
+                        fill="rgba(124,58,237,0.01)"
+                        className="cursor-ns-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'top')}
+                      />
+                      <rect
+                        x={room.x + room.width - 12}
+                        y={room.y + room.height - 12}
+                        width={12}
+                        height={12}
+                        rx={2}
+                        fill="#7c3aed"
+                        className="cursor-nwse-resize"
+                        onPointerDown={(e) => startRoomResize(e, 'corner')}
+                      />
+                    </g>
+                  )}
+                </g>
+              );
+            })}
 
           {/* Top-Most Employee Name Labels Layer (always above tables, chairs, and props) */}
           {layers.tables && layers.seats && layers.employees && (

@@ -66,6 +66,8 @@ export interface EmployeeBrief {
   branch_name?: string;
   role: string;
   gender?: 'MALE' | 'FEMALE' | 'OTHER' | '';
+  email?: string;
+  profile_photo_url?: string | null;
   current_seat?: {
     assignment_id: number;
     seat_id: number;
@@ -125,7 +127,7 @@ export interface OfficeTable {
   group_name: string | null;
   group_color: string | null;
   label: string;
-  table_type: 'SINGLE' | 'DOUBLE' | 'BENCH' | 'ROUND' | 'L_SHAPED';
+  table_type: 'SINGLE' | 'DOUBLE' | 'BENCH' | 'ROUND' | 'L_SHAPED' | 'SEAT_ONLY';
   x: number;
   y: number;
   width: number;
@@ -178,6 +180,8 @@ export type PropType =
   | 'STAIR_DOWN'
   | 'VENDING_MACHINE'
   | 'COFFEE_MACHINE'
+  | 'REFRIGERATOR'
+  | 'WATER_FILTER'
   | 'DOOR_SINGLE_GLASS'
   | 'DOOR_DOUBLE_GLASS'
   | 'DOOR_SINGLE_WOOD'

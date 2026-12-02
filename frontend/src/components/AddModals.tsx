@@ -183,6 +183,11 @@ export const AddTableModal: React.FC<{
       setBottomSeats(2);
       setLeftSeats(1);
       setRightSeats(1);
+    } else if (type === 'SEAT_ONLY') {
+      setTopSeats(1);
+      setBottomSeats(0);
+      setLeftSeats(0);
+      setRightSeats(0);
     }
   };
 
@@ -196,8 +201,8 @@ export const AddTableModal: React.FC<{
         table_type: tableType,
         x: defaultX,
         y: defaultY,
-        width: tableType === 'BENCH' ? 300 : tableType === 'ROUND' ? 160 : 220,
-        height: tableType === 'SINGLE' ? 75 : tableType === 'ROUND' ? 110 : 90,
+        width: tableType === 'SEAT_ONLY' ? 40 : tableType === 'BENCH' ? 300 : tableType === 'ROUND' ? 160 : 220,
+        height: tableType === 'SEAT_ONLY' ? 40 : tableType === 'SINGLE' ? 75 : tableType === 'ROUND' ? 110 : 90,
         top_seats: topSeats,
         bottom_seats: bottomSeats,
         left_seats: leftSeats,
@@ -234,6 +239,7 @@ export const AddTableModal: React.FC<{
             <option value="BENCH">Long Shared Bench Desk</option>
             <option value="ROUND">Round Meeting Table</option>
             <option value="L_SHAPED">L-Shaped Workstation</option>
+            <option value="SEAT_ONLY">Standalone Seat (no desk · non-asset)</option>
           </select>
         </div>
         <div className="grid grid-cols-4 gap-2">
