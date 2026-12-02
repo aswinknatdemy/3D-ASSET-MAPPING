@@ -1,0 +1,18 @@
+# Free test deploy — frontend only (JSON fixture, no backend required)
+# Render Blueprint: New → Blueprint → connect this repo
+services:
+  - type: web
+    name: office-3d-map
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_USE_JSON_FIXTURE
+        value: "true"
+      - key: VITE_API_URL
+        value: "/api/v1/"
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
